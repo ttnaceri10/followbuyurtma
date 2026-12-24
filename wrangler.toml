@@ -1,0 +1,12 @@
+name = "follow-buyurtma"
+main = "worker/src/index.js"
+compatibility_date = "2025-09-01"
+
+[assets]
+directory = "./miniapp"
+binding = "ASSETS"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "follow-buyurtma-db"
+database_id = "replace-with-d1-database-id"

@@ -1,0 +1,255 @@
+import secrets
+import sqlite3
+from datetime import datetime, timezone
+
+
+def utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+class Repository:
+    def __init__(self, database):
+        self.database = database
+
+    def ensure_user(self, telegram_id: int, username: str | None, first_name: str | None) -> None:
+        with self.database.connect() as connection:
+            connection.execute(
+                """
+                INSERT INTO users (telegram_id, username, first_name)
+                VALUES (?, ?, ?)
+                ON CONFLICT(telegram_id) DO UPDATE SET
+                  username=excluded.username,
+                  first_name=excluded.first_name
+                """,
+                (telegram_id, username, first_name),
+            )
+            connection.execute(
+                "INSERT OR IGNORE INTO wallets (telegram_id, balance) VALUES (?, 0)",
+                (telegram_id,),
+            )
+
+    def get_balance(self, telegram_id: int) -> int:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT balance FROM wallets WHERE telegram_id = ?", (telegram_id,)
+            ).fetchone()
+        return int(row["balance"]) if row else 0
+
+    def create_order(self, telegram_id: int, subscribers: int, per_coin: int) -> dict:
+        total = subscribers * per_coin
+        public_id = f"#000{secrets.randbelow(90_000_000):08d}"
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            wallet = connection.execute(
+                "SELECT balance FROM wallets WHERE telegram_id = ?", (telegram_id,)
+            ).fetchone()
+            if wallet is None or wallet["balance"] < total:
+                connection.rollback()
+                raise ValueError("UPcoin yetarli emas")
+            cursor = connection.execute(
+                """
+                INSERT INTO orders
+                  (public_id, telegram_id, total_subscribers, per_subscriber_upcoins,
+                   total_upcoins, status)
+                VALUES (?, ?, ?, ?, ?, 'pending')
+                """,
+                (public_id, telegram_id, subscribers, per_coin, total),
+            )
+            connection.execute(
+                "UPDATE wallets SET balance = balance - ?, updated_at = ? WHERE telegram_id = ?",
+                (total, utc_now(), telegram_id),
+            )
+            connection.execute(
+                """
+                INSERT INTO transactions
+                  (telegram_id, amount, type, reference)
+                VALUES (?, ?, 'order_charge', ?)
+                """,
+                (telegram_id, -total, public_id),
+            )
+            connection.commit()
+            return {"order_id": cursor.lastrowid, "public_id": public_id, "total_upcoins": total}
+
+    def list_orders(self, telegram_id: int) -> list[dict]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT id, public_id, total_subscribers, completed_subscribers,
+                       total_upcoins, status, created_at, completed_at
+                FROM orders WHERE telegram_id = ? ORDER BY id DESC
+                """,
+                (telegram_id,),
+            ).fetchall()
+        result = []
+        for row in rows:
+            total = int(row["total_subscribers"])
+            completed = int(row["completed_subscribers"])
+            result.append({
+                **dict(row),
+                "percentage": round(completed * 100 / total, 2) if total else 0,
+                "remaining_subscribers": max(total - completed, 0),
+            })
+        return result
+
+    def get_order_subscribers(self, telegram_id: int, order_id: int) -> dict:
+        with self.database.connect() as connection:
+            order = connection.execute(
+                "SELECT * FROM orders WHERE id = ? AND telegram_id = ?",
+                (order_id, telegram_id),
+            ).fetchone()
+            if not order:
+                raise LookupError("Buyurtma topilmadi")
+            subscribers = connection.execute(
+                """
+                SELECT id, telegram_name, telegram_id, joined_at, verified_at
+                FROM order_subscribers WHERE order_id = ? ORDER BY id
+                """,
+                (order_id,),
+            ).fetchall()
+        total = int(order["total_subscribers"])
+        completed = int(order["completed_subscribers"])
+        return {
+            "order": {
+                "id": order["id"],
+                "public_id": order["public_id"],
+                "total_subscribers": total,
+                "completed_subscribers": completed,
+                "remaining_subscribers": max(total - completed, 0),
+                "percentage": round(completed * 100 / total, 2) if total else 0,
+                "status": order["status"],
+            },
+            "subscribers": [dict(row) for row in subscribers],
+        }
+
+    def list_packages(self) -> list[dict]:
+        with self.database.connect() as connection:
+            rows = connection.execute(
+                "SELECT id, name, upcoins, stars, description FROM coin_packages WHERE active = 1"
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def create_payment(self, telegram_id: int, package_id: int) -> dict:
+        with self.database.connect() as connection:
+            package = connection.execute(
+                "SELECT * FROM coin_packages WHERE id = ? AND active = 1", (package_id,)
+            ).fetchone()
+            if not package:
+                raise LookupError("Paket topilmadi")
+            payload = f"upcoin:{secrets.token_urlsafe(24)}"
+            connection.execute(
+                """
+                INSERT INTO payments
+                  (telegram_id, package_id, invoice_payload, stars, upcoins, status)
+                VALUES (?, ?, ?, ?, ?, 'pending')
+                """,
+                (telegram_id, package_id, payload, package["stars"], package["upcoins"]),
+            )
+            connection.commit()
+        return {
+            "payload": payload,
+            "title": package["name"],
+            "description": package["description"] or "UPcoin paketi",
+            "stars": package["stars"],
+            "upcoins": package["upcoins"],
+        }
+
+    def complete_payment(self, payload: str, charge_id: str) -> bool:
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            payment = connection.execute(
+                "SELECT * FROM payments WHERE invoice_payload = ?", (payload,)
+            ).fetchone()
+            if not payment:
+                connection.rollback()
+                return False
+            if payment["status"] == "completed":
+                connection.rollback()
+                return False
+            if payment["telegram_charge_id"] is not None:
+                connection.rollback()
+                return False
+            existing_charge = connection.execute(
+                "SELECT 1 FROM payments WHERE telegram_charge_id = ?", (charge_id,)
+            ).fetchone()
+            if existing_charge:
+                connection.rollback()
+                return False
+
+            connection.execute(
+                """
+                UPDATE payments SET status='completed', telegram_charge_id=?, completed_at=?
+                WHERE invoice_payload=?
+                """,
+                (charge_id, utc_now(), payload),
+            )
+            connection.execute(
+                "UPDATE wallets SET balance=balance+?, updated_at=? WHERE telegram_id=?",
+                (payment["upcoins"], utc_now(), payment["telegram_id"]),
+            )
+            connection.execute(
+                """
+                INSERT INTO transactions
+                  (telegram_id, amount, type, reference)
+                VALUES (?, ?, 'stars_purchase', ?)
+                """,
+                (payment["telegram_id"], payment["upcoins"], charge_id),
+            )
+            connection.commit()
+            return True
+
+    def refund_payment(self, charge_id: str) -> bool:
+        with self.database.connect() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            payment = connection.execute(
+                """
+                SELECT * FROM payments
+                WHERE telegram_charge_id = ? AND status = 'completed' AND refunded = 0
+                """,
+                (charge_id,),
+            ).fetchone()
+            if not payment:
+                connection.rollback()
+                return False
+            wallet = connection.execute(
+                "SELECT balance FROM wallets WHERE telegram_id = ?", (payment["telegram_id"],)
+            ).fetchone()
+            if not wallet or wallet["balance"] < payment["upcoins"]:
+                connection.rollback()
+                raise ValueError("Refund uchun yetarli balans mavjud emas")
+            connection.execute(
+                "UPDATE wallets SET balance=balance-?, updated_at=? WHERE telegram_id=?",
+                (payment["upcoins"], utc_now(), payment["telegram_id"]),
+            )
+            connection.execute(
+                "UPDATE payments SET refunded=1, status='refunded' WHERE telegram_charge_id=?",
+                (charge_id,),
+            )
+            connection.execute(
+                """
+                INSERT INTO transactions
+                  (telegram_id, amount, type, reference)
+                VALUES (?, ?, 'refund', ?)
+                """,
+                (payment["telegram_id"], -payment["upcoins"], charge_id),
+            )
+            connection.commit()
+            return True
+
+    def update_order_progress(self, order_id: int, completed: int, status: str) -> bool:
+        with self.database.connect() as connection:
+            order = connection.execute(
+                "SELECT total_subscribers FROM orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if not order:
+                return False
+            completed = min(max(completed, 0), order["total_subscribers"])
+            completed_at = utc_now() if status == "completed" else None
+            connection.execute(
+                """
+                UPDATE orders SET completed_subscribers=?, status=?, completed_at=?
+                WHERE id=?
+                """,
+                (completed, status, completed_at, order_id),
+            )
+            connection.commit()
+            return True
