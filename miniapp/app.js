@@ -25,11 +25,15 @@ const statusNames = {
 
 let activeTab = "home";
 let allOrders = [];
+let contests = [];
 let profile = null;
 let loadError = "";
 let notice = "";
 let adminData = null;
 let adminError = "";
+let adminSection = "overview";
+let adminContests = [];
+let adminRoles = null;
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
@@ -97,6 +101,8 @@ function renderHome() {
       ${metric(active.length, "Faol buyurtma")}
       ${metric(doneSubscribers, "Bajarilgan")}
     </section>
+    <h2 class="section-title">Tadbirlar va konkurslar</h2>
+    ${renderContestCards()}
     <section class="quick-card">
       <h2 class="section-title">Tezkor amallar</h2>
       <p class="form-hint">Jami ${allOrders.length} ta buyurtma · ${completed} tasi yakunlangan</p>
@@ -105,6 +111,39 @@ function renderHome() {
     <h2 class="section-title">So‘nggi buyurtmalar</h2>
     ${renderOrderList(allOrders.slice(0, 3), "Hozircha buyurtmalar yo‘q")}
   `;
+}
+
+function renderContestCards() {
+  if (!contests.length) return `<div class="empty">Hozircha tadbir yoki konkurs yo‘q.</div>`;
+  return `<div class="contest-list">${contests.map(contest => {
+    const channels = contest.required_channels.length
+      ? `<div class="contest-channels"><span>Obuna talab qilinadi:</span>${contest.required_channels.map(channel =>
+        `<a href="https://t.me/${encodeURIComponent(channel.slice(1))}" target="_blank" rel="noopener noreferrer">${escapeHtml(channel)}</a>`
+      ).join("")}</div>`
+      : `<p class="form-hint">Obuna talabi yo‘q</p>`;
+    const buttonText = contest.joined
+      ? "Qatnashyapsiz"
+      : contest.can_join ? "Konkursda qatnashish" : "Tez kunda boshlanadi";
+    return `
+      <article class="contest-card" data-contest-id="${escapeHtml(contest.id)}">
+        <div class="contest-title-row">
+          <h3>${escapeHtml(contest.title)}</h3>
+          <span class="contest-count">${Number(contest.participant_count)} qatnashchi</span>
+        </div>
+        <p>${escapeHtml(contest.description || "Tadbir haqida qo‘shimcha ma’lumot yo‘q.")}</p>
+        <div class="contest-dates">
+          <span>Boshlanishi: ${escapeHtml(formatTashkent(contest.starts_at))}</span>
+          <span>Tugashi: ${escapeHtml(formatTashkent(contest.ends_at))}</span>
+        </div>
+        ${channels}
+        <button class="primary-button" type="button" data-join-contest
+          ${contest.joined || !contest.can_join ? "disabled" : ""}>
+          ${buttonText}
+        </button>
+        <div class="contest-message" aria-live="polite"></div>
+      </article>
+    `;
+  }).join("")}</div>`;
 }
 
 function renderOrderList(orders, emptyMessage, filter = "") {
@@ -208,6 +247,129 @@ function renderProfile() {
   `;
 }
 
+function adminSectionNav(active) {
+  const permissions = profile?.admin_permissions || [];
+  const canManageContests = profile?.admin_role === "super_admin" || permissions.includes("contests.manage");
+  const canManageRoles = profile?.admin_role === "super_admin" || permissions.includes("roles.manage");
+  return `
+    <div class="admin-section-nav">
+      <button class="secondary-button ${active === "overview" ? "active" : ""}" type="button" data-admin-section="overview">Umumiy</button>
+      ${canManageContests ? `<button class="secondary-button ${active === "contests" ? "active" : ""}" type="button" data-admin-section="contests">Konkurslar</button>` : ""}
+      ${canManageRoles ? `<button class="secondary-button ${active === "roles" ? "active" : ""}" type="button" data-admin-section="roles">Rollar</button>` : ""}
+    </div>
+  `;
+}
+
+function localDateTime(value) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
+function renderContestForm(contest = null) {
+  const id = contest?.id || "";
+  return `
+    <form class="contest-form form-card" data-contest-id="${escapeHtml(id)}">
+      <h3>${contest ? "Konkursni tahrirlash" : "Yangi konkurs"}</h3>
+      <label class="field"><span>Nomi</span>
+        <input name="title" maxlength="120" value="${escapeHtml(contest?.title || "")}" required>
+      </label>
+      <label class="field"><span>Tavsif</span>
+        <textarea name="description" rows="3" maxlength="4000">${escapeHtml(contest?.description || "")}</textarea>
+      </label>
+      <label class="field"><span>Talab qilinadigan public kanal/guruhlar (@username, har qatorda bittadan)</span>
+        <textarea name="channels" rows="3" placeholder="@kanal1&#10;@guruh1">${escapeHtml((contest?.channels || []).join("\n"))}</textarea>
+      </label>
+      <div class="date-fields">
+        <label class="field"><span>Boshlanishi</span><input name="starts_at" type="datetime-local" value="${localDateTime(contest?.starts_at)}"></label>
+        <label class="field"><span>Tugashi</span><input name="ends_at" type="datetime-local" value="${localDateTime(contest?.ends_at)}"></label>
+      </div>
+      <label class="field"><span>Holati</span>
+        <select name="status">
+          <option value="draft" ${contest?.status === "draft" ? "selected" : ""}>Qoralama</option>
+          <option value="active" ${!contest || contest.status === "active" ? "selected" : ""}>Faol</option>
+          <option value="completed" ${contest?.status === "completed" ? "selected" : ""}>Yakunlangan</option>
+          <option value="cancelled" ${contest?.status === "cancelled" ? "selected" : ""}>Bekor qilingan</option>
+        </select>
+      </label>
+      <div class="form-actions">
+        <button class="primary-button" type="submit">${contest ? "O‘zgarishlarni saqlash" : "Konkurs yaratish"}</button>
+        ${contest ? `<button class="secondary-button danger-button" type="button" data-delete-contest="${escapeHtml(id)}">O‘chirish</button>` : ""}
+      </div>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+  `;
+}
+
+function renderAdminContests() {
+  const cards = adminContests.map(contest => renderContestForm(contest)).join("");
+  return `
+    <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
+    ${adminSectionNav("contests")}
+    <h2 class="section-title">Tadbir va konkurslarni boshqarish</h2>
+    ${renderContestForm()}
+    ${cards || `<div class="empty">Hozircha konkurs yaratilmagan.</div>`}
+  `;
+}
+
+function renderAdminRoles() {
+  if (!adminRoles) return `<div class="empty">Role ma’lumotlari yuklanmoqda...</div>`;
+  const isSuperAdmin = profile?.admin_role === "super_admin";
+  const permissions = [
+    ["orders.manage", "Buyurtmalarni boshqarish"],
+    ["payments.refund", "To‘lovlarni qaytarish"],
+    ["contests.manage", "Konkurslarni boshqarish"],
+    ...(isSuperAdmin ? [["roles.manage", "Role yaratish va boshqarish"]] : []),
+  ];
+  const roleCards = adminRoles.roles.map(role => `
+    <article class="role-card">
+      <strong>${escapeHtml(role.name)}</strong>
+      <span>${role.permissions.map(permission => escapeHtml(permission)).join(" · ") || "Maxsus ruxsat yo‘q"}</span>
+    </article>
+  `).join("");
+  const adminRows = adminRoles.administrators.map(admin => `
+    <div class="profile-row">
+      <span>${escapeHtml(admin.first_name || admin.username || admin.telegram_id)} · ${escapeHtml(admin.telegram_id)}</span>
+      <strong>${escapeHtml(admin.role)}</strong>
+    </div>
+  `).join("");
+  return `
+    <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
+    ${adminSectionNav("roles")}
+    <h2 class="section-title">Role tizimi</h2>
+    <form class="role-form form-card">
+      <h3>Yangi role yaratish</h3>
+      <label class="field"><span>Role nomi</span><input name="name" maxlength="32" pattern="[a-z][a-z0-9_]{2,31}" placeholder="support_admin" required></label>
+      <div class="permission-list">
+        ${permissions.map(([value, label]) => `
+          <label class="permission-option"><input type="checkbox" name="permissions" value="${value}"><span>${label}</span></label>
+        `).join("")}
+      </div>
+      <button class="primary-button" type="submit">Role yaratish</button>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+    <h3 class="section-title">Mavjud rollar</h3>
+    <div class="role-list">${roleCards || `<div class="empty">Role mavjud emas.</div>`}</div>
+    ${isSuperAdmin ? `
+      <form class="assign-role-form form-card">
+        <h3>Foydalanuvchiga role biriktirish</h3>
+        <label class="field"><span>Telegram ID</span><input name="telegram_id" type="number" min="1" step="1" required></label>
+        <label class="field"><span>Role</span>
+          <select name="role">
+            <option value="">Admin huquqini olib tashlash</option>
+            ${adminRoles.roles.map(role => `<option value="${escapeHtml(role.name)}">${escapeHtml(role.name)}</option>`).join("")}
+          </select>
+        </label>
+        <button class="primary-button" type="submit">Saqlash</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+    ` : ""}
+    <h3 class="section-title">Administratorlar</h3>
+    <section class="profile-card">${adminRows || `<p class="form-hint">Administratorlar ro‘yxati bo‘sh.</p>`}</section>
+  `;
+}
+
 function renderAdminPanel() {
   if (adminError) {
     return `
@@ -216,6 +378,8 @@ function renderAdminPanel() {
     `;
   }
   if (!adminData) return `<div class="empty">Admin ma’lumotlari yuklanmoqda...</div>`;
+  if (adminSection === "contests") return renderAdminContests();
+  if (adminSection === "roles") return renderAdminRoles();
   const totals = adminData.totals;
   const rows = adminData.orders.map(order => `
     <form class="admin-order-form" data-order-id="${Number(order.id)}">
@@ -242,6 +406,7 @@ function renderAdminPanel() {
   `).join("");
   return `
     <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
+    ${adminSectionNav("overview")}
     <section class="summary admin-summary">
       ${metric(totals.users, "Foydalanuvchilar")}
       ${metric(totals.orders, "Buyurtmalar")}
@@ -284,6 +449,9 @@ function render() {
   bindSearch();
   bindOrderForm();
   bindAdminForms();
+  bindContestJoin();
+  bindContestForms();
+  bindRoleForms();
 }
 
 function bindTabActions() {
@@ -291,15 +459,38 @@ function bindTabActions() {
     button.addEventListener("click", () => goTo(button.dataset.navigate));
   });
   page.querySelector("[data-open-admin]")?.addEventListener("click", openAdminPanel);
+  page.querySelectorAll("[data-admin-section]").forEach(button => {
+    button.addEventListener("click", () => openAdminSection(button.dataset.adminSection));
+  });
 }
 
 async function openAdminPanel() {
   activeTab = "admin";
+  adminSection = "overview";
   adminData = null;
   adminError = "";
   render();
   try {
     adminData = await api("/api/admin/me/overview");
+  } catch (error) {
+    adminError = error.message;
+  }
+  render();
+}
+
+async function openAdminSection(section) {
+  activeTab = "admin";
+  adminSection = section;
+  adminError = "";
+  render();
+  try {
+    if (section === "overview") {
+      adminData = await api("/api/admin/me/overview");
+    } else if (section === "contests") {
+      adminContests = (await api("/api/admin/me/contests")).contests;
+    } else if (section === "roles") {
+      adminRoles = await api("/api/admin/me/roles");
+    }
   } catch (error) {
     adminError = error.message;
   }
@@ -331,6 +522,139 @@ function bindAdminForms() {
         button.disabled = false;
       }
     });
+  });
+}
+
+function bindContestJoin() {
+  page.querySelectorAll("[data-join-contest]").forEach(button => {
+    button.addEventListener("click", async () => {
+      const card = button.closest(".contest-card");
+      const message = card.querySelector(".contest-message");
+      button.disabled = true;
+      message.textContent = "";
+      try {
+        await api(`/api/me/contests/${encodeURIComponent(card.dataset.contestId)}/join`, {
+          method: "POST",
+          body: "{}",
+        });
+        await loadData();
+        render();
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "contest-message error";
+        button.disabled = false;
+      }
+    });
+  });
+}
+
+function confirmDelete(message) {
+  if (tg?.showConfirm) {
+    return new Promise(resolve => tg.showConfirm(message, resolve));
+  }
+  return Promise.resolve(window.confirm(message));
+}
+
+function bindContestForms() {
+  page.querySelectorAll(".contest-form").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const message = form.querySelector(".form-message");
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      message.textContent = "";
+      const dateToIso = value => value ? new Date(value).toISOString() : null;
+      const payload = {
+        title: form.elements.title.value,
+        description: form.elements.description.value,
+        channels: form.elements.channels.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean),
+        starts_at: dateToIso(form.elements.starts_at.value),
+        ends_at: dateToIso(form.elements.ends_at.value),
+        status: form.elements.status.value,
+      };
+      const contestId = form.dataset.contestId;
+      try {
+        await api(
+          contestId
+            ? `/api/admin/me/contests/${encodeURIComponent(contestId)}`
+            : "/api/admin/me/contests",
+          {
+            method: contestId ? "PUT" : "POST",
+            body: JSON.stringify(payload),
+          },
+        );
+        notice = contestId ? "Konkurs yangilandi." : "Konkurs yaratildi.";
+        await openAdminSection("contests");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-delete-contest]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Konkurs va uning kanallari o‘chirilsinmi?")) return;
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/contests/${encodeURIComponent(button.dataset.deleteContest)}`, {
+          method: "DELETE",
+        });
+        notice = "Konkurs o‘chirildi.";
+        await openAdminSection("contests");
+      } catch (error) {
+        const message = button.closest("form").querySelector(".form-message");
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+}
+
+function bindRoleForms() {
+  const createRoleForm = page.querySelector(".role-form");
+  createRoleForm?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const message = createRoleForm.querySelector(".form-message");
+    const button = createRoleForm.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      const permissions = [...createRoleForm.querySelectorAll('input[name="permissions"]:checked')]
+        .map(input => input.value);
+      await api("/api/admin/me/roles", {
+        method: "POST",
+        body: JSON.stringify({ name: createRoleForm.elements.name.value, permissions }),
+      });
+      notice = "Role yaratildi.";
+      await openAdminSection("roles");
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
+  const assignRoleForm = page.querySelector(".assign-role-form");
+  assignRoleForm?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const message = assignRoleForm.querySelector(".form-message");
+    const button = assignRoleForm.querySelector('button[type="submit"]');
+    const telegramId = assignRoleForm.elements.telegram_id.value;
+    button.disabled = true;
+    try {
+      await api(`/api/admin/me/admins/${encodeURIComponent(telegramId)}/role`, {
+        method: "PUT",
+        body: JSON.stringify({ role: assignRoleForm.elements.role.value || null }),
+      });
+      notice = "Administrator roli yangilandi.";
+      await openAdminSection("roles");
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
   });
 }
 
@@ -422,12 +746,14 @@ function bindOrderForm() {
 }
 
 async function loadData() {
-  const [ordersData, profileData] = await Promise.all([
+  const [ordersData, profileData, contestData] = await Promise.all([
     api("/api/me/orders"),
     api("/api/me/profile"),
+    api("/api/me/contests"),
   ]);
   allOrders = ordersData.orders;
   profile = profileData.profile;
+  contests = contestData.contests;
 }
 
 navItems.forEach(item => {

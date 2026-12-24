@@ -54,6 +54,18 @@ Admin API `X-API-Secret` headerini `API_SECRET` bilan tekshiradi. Mini App faqat
 
 Bot `/start` dan keyin tilni bir marta so'raydi va tanlovni D1'da saqlaydi; foydalanuvchi `/lang uz`, `/lang rus` yoki `/lang eng` bilan almashtirishi mumkin. Ixtiyoriy obuna tekshiruvi uchun `.env`dagi `REQUIRED_CHANNELS`ga public username'larni vergul bilan kiriting (masalan `@kanal1,@kanal2`). Bot tegishli kanallarga qo'shilgan bo'lishi kerak.
 
+## Tadbirlar, konkurslar va admin rollari
+
+Mini App bosh sahifasida faol tadbir va konkurslar ko'rinadi. Konkursga kirish uchun obuna talab qilinsa, admin konkurs sozlamasiga public `@username` kanal yoki guruhlarini kiritadi. Telegram orqali obunani tekshirish uchun bot shu chatlarga qo'shilgan bo'lishi kerak.
+
+Admin Paneldagi **Konkurslar** bo'limi `contests.manage` ruxsatiga ega adminlarga konkurs yaratish, tahrirlash va o'chirish imkonini beradi. **Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `orders.manage`, `payments.refund`, `contests.manage`, `roles.manage`.
+
+D1 sxemasini yangilash migratsiyalar orqali bajariladi:
+
+```powershell
+npx wrangler d1 migrations apply follow-buyurtma-db --remote
+```
+
 ## Testlar
 
 ```powershell

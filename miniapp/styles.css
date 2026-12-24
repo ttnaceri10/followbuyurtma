@@ -50,6 +50,17 @@ h1 { margin: 2px 0 0; font-size: 26px; }
 }
 .search input:focus, .field input:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(53,215,255,.08); }
 .orders { display: grid; gap: 10px; }
+.contest-list { display: grid; gap: 10px; }
+.contest-card { display: grid; gap: 11px; padding: 16px; border: 1px solid rgba(53,215,255,.18); border-radius: 16px; background: linear-gradient(145deg, rgba(53,215,255,.06), var(--card) 54%); }
+.contest-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.contest-title-row h3 { margin: 0; font-size: 17px; }
+.contest-count { flex: 0 0 auto; color: var(--muted); font-size: 11px; }
+.contest-card > p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+.contest-dates { display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
+.contest-channels { display: flex; flex-wrap: wrap; gap: 7px; color: var(--muted); font-size: 12px; }
+.contest-channels a { color: var(--cyan); text-decoration: none; }
+.contest-message, .form-message { min-height: 0; color: var(--green); font-size: 13px; }
+.contest-message:empty, .form-message:empty { display: none; }
 .order { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }
 .order-head { width: 100%; border: 0; background: transparent; color: inherit; padding: 14px; text-align: left; cursor: pointer; }
 .order-title { display: flex; justify-content: space-between; gap: 8px; }
@@ -67,7 +78,12 @@ th { color: var(--muted); font-weight: 700; }
 .form-card, .profile-card, .quick-card { padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
 .form-card { display: grid; gap: 14px; }
 .field { display: grid; gap: 7px; color: var(--muted); font-size: 13px; }
-.field input { color: var(--text); }
+.field input, .field textarea, .field select {
+  width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 12px;
+  background: #0e111b; color: var(--text); padding: 10px 12px; outline: none;
+}
+.field textarea { resize: vertical; }
+.field input:focus, .field textarea:focus, .field select:focus { border-color: var(--cyan); }
 .form-hint { margin: 0; color: var(--muted); font-size: 13px; }
 .total-box { padding: 12px; border-radius: 12px; background: rgba(53,215,255,.08); color: var(--cyan); font-weight: 700; }
 .primary-button, .secondary-button {
@@ -88,6 +104,18 @@ th { color: var(--muted); font-weight: 700; }
 .admin-order-form { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
 .admin-order-form select { width: 100%; min-height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 12px; background: #0e111b; color: var(--text); }
 .admin-order-message { color: var(--green); font-size: 13px; }
+.admin-section-nav { display: flex; gap: 8px; overflow-x: auto; }
+.admin-section-nav .secondary-button { flex: 1 0 auto; min-height: 40px; padding: 0 12px; font-size: 12px; }
+.admin-section-nav .secondary-button.active { border-color: var(--cyan); color: var(--cyan); }
+.date-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.form-actions { display: flex; flex-wrap: wrap; gap: 9px; }
+.danger-button { border-color: rgba(255,138,152,.35); color: var(--danger); }
+.role-list { display: grid; gap: 8px; }
+.role-card { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
+.role-card span { color: var(--muted); font-size: 12px; }
+.permission-list { display: grid; gap: 8px; }
+.permission-option { display: flex; align-items: center; gap: 9px; color: var(--text); font-size: 13px; }
+.permission-option input { accent-color: var(--cyan); width: 16px; height: 16px; }
 .bottom-nav {
   position: fixed;
   z-index: 10;
