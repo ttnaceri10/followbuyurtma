@@ -11,5 +11,5 @@ binding = "ASSETS"
 
 [[d1_databases]]
 binding = "DB"
-database_name = "follow-buyurtma-db"
-database_id = "ef0a379e-be84-4cdd-86d7-babd68b3ac50"
+database_name = "follow-buyurtma-db-v2"
+database_id = "d0a3448d-fd6f-4ec8-a030-70e9637f434c"
