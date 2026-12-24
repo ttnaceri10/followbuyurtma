@@ -1,0 +1,14 @@
+.env*
+.wrangler/
+.pytest_cache/
+__pycache__/
+.venv/
+node_modules/
+tests/
+worker/
+migrations/
+image/
+.vscode/
+package.json
+package-lock.json
+wrangler.toml
