@@ -12,19 +12,37 @@
     <header>
       <div>
         <p class="eyebrow">FOLLOW BUYURTMA</p>
-        <h1>Buyurtmalarim</h1>
+        <h1 id="pageTitle">Asosiy</h1>
       </div>
-      <span id="statusDot" class="status-dot"></span>
+      <span id="statusDot" class="status-dot" aria-label="Backend holati"></span>
     </header>
 
-    <section class="summary" id="summary"></section>
-
-    <label class="search">
-      <input id="search" type="search" placeholder="Buyurtma yoki ism bo‘yicha izlash">
-    </label>
-
-    <div id="orders" class="orders"></div>
+    <section id="page" class="page" aria-live="polite"></section>
   </main>
+
+  <nav class="bottom-nav" aria-label="Asosiy navigatsiya">
+    <button class="nav-item active" type="button" data-tab="home" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/></svg>
+      <span>Asosiy</span>
+    </button>
+    <button class="nav-item" type="button" data-tab="orders">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15H6.5A2.5 2.5 0 0 0 4 20.5z"/><path d="M4 5.5v15M8 7h8M8 11h8"/></svg>
+      <span>Buyurtmalar</span>
+    </button>
+    <button class="nav-item nav-create" type="button" data-tab="create">
+      <span class="create-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></span>
+      <span>Buyurtma berish</span>
+    </button>
+    <button class="nav-item" type="button" data-tab="history">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2.64-6.36L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/></svg>
+      <span>Buyurtmalar tarixi</span>
+    </button>
+    <button class="nav-item" type="button" data-tab="profile">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/></svg>
+      <span>Profil</span>
+    </button>
+  </nav>
+
   <script src="/miniapp/app.js"></script>
 </body>
 </html>

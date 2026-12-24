@@ -87,8 +87,8 @@ async function ensureUser(db, user) {
       INSERT INTO users (telegram_id, username, first_name)
       VALUES (?, ?, ?)
       ON CONFLICT(telegram_id) DO UPDATE SET
-        username=excluded.username,
-        first_name=excluded.first_name
+        username=COALESCE(excluded.username, users.username),
+        first_name=COALESCE(excluded.first_name, users.first_name)
     `).bind(user.id, user.username || null, user.first_name || null),
     db.prepare(
       "INSERT OR IGNORE INTO wallets (telegram_id, balance) VALUES (?, 0)",
@@ -212,6 +212,41 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/profile" && request.method === "GET") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    try {
+      await ensureUser(db, user);
+      const profile = await db.prepare(`
+        SELECT users.telegram_id, users.username, users.first_name, users.language,
+               users.registered_at, COALESCE(wallets.balance, 0) AS balance
+        FROM users
+        LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
+        WHERE users.telegram_id = ?
+      `).bind(user.id).first();
+      const administrator = await db.prepare(
+        "SELECT role FROM administrators WHERE telegram_id = ?",
+      ).bind(user.id).first();
+      return json({
+        profile: {
+          ...profile,
+          is_admin: Boolean(administrator),
+          admin_role: administrator?.role || null,
+        },
+      });
+    } catch (error) {
+      console.error("Mini App profile query failed", error);
+      return json({ error: "Profil ma'lumotlarini olib bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/me/orders" && request.method === "GET") {
     try {
       const user = await verifyTelegramInitData(
@@ -236,6 +271,73 @@ async function handleRequest(request, env) {
       return json({ orders });
     } catch (error) {
       return json({ error: error.message }, 401);
+    }
+  }
+
+  if (path === "/api/me/orders" && request.method === "POST") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    try {
+      const subscribers = Number(body.subscribers);
+      const perCoin = Number(body.per_subscriber_upcoins);
+      const total = subscribers * perCoin;
+      if (
+        !Number.isSafeInteger(subscribers) ||
+        !Number.isSafeInteger(perCoin) ||
+        subscribers < 1 ||
+        perCoin < 1 ||
+        !Number.isSafeInteger(total)
+      ) {
+        return json({ error: "Obunachilar soni va UPcoin musbat butun son bo'lishi kerak" }, 400);
+      }
+
+      await ensureUser(db, user);
+      const publicId = publicOrderId();
+      const now = new Date().toISOString();
+      const results = await db.batch([
+        db.prepare(`
+          UPDATE wallets
+          SET balance = balance - ?, updated_at = ?
+          WHERE telegram_id = ? AND balance >= ?
+        `).bind(total, now, user.id, total),
+        db.prepare(`
+          INSERT INTO orders
+            (public_id, telegram_id, total_subscribers, per_subscriber_upcoins, total_upcoins, status)
+          SELECT ?, ?, ?, ?, ?, 'pending'
+          WHERE changes() = 1
+        `).bind(publicId, user.id, subscribers, perCoin, total),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT ?, ?, 'order_charge', ?
+          WHERE EXISTS (
+            SELECT 1 FROM orders WHERE public_id = ? AND telegram_id = ?
+          )
+        `).bind(user.id, -total, publicId, publicId, user.id),
+      ]);
+      if (results[0].meta.changes !== 1 || results[1].meta.changes !== 1) {
+        return json({ error: "UPcoin yetarli emas" }, 409);
+      }
+      return json({
+        order_id: results[1].meta.last_row_id,
+        public_id: publicId,
+        total_upcoins: total,
+      }, 201);
+    } catch (error) {
+      console.error("Mini App order creation failed", error);
+      return json({ error: "Buyurtma yaratilmadi. Qayta urinib ko'ring." }, 500);
     }
   }
 
@@ -271,6 +373,105 @@ async function handleRequest(request, env) {
       });
     } catch (error) {
       return json({ error: error.message }, 401);
+    }
+  }
+
+  if (path === "/api/admin/me/overview" && request.method === "GET") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    const administrator = await db.prepare(
+      "SELECT role FROM administrators WHERE telegram_id = ?",
+    ).bind(user.id).first();
+    if (!administrator) return json({ error: "Administrator huquqi yo'q" }, 403);
+
+    try {
+      const [users, orders, payments, recentOrders] = await Promise.all([
+        db.prepare("SELECT COUNT(*) AS total FROM users").first(),
+        db.prepare("SELECT COUNT(*) AS total FROM orders").first(),
+        db.prepare("SELECT COUNT(*) AS total FROM payments").first(),
+        db.prepare(`
+          SELECT orders.id, orders.public_id, orders.telegram_id, orders.total_subscribers,
+                 orders.completed_subscribers, orders.total_upcoins, orders.status,
+                 orders.created_at, users.username, users.first_name
+          FROM orders
+          JOIN users ON users.telegram_id = orders.telegram_id
+          ORDER BY orders.id DESC
+          LIMIT 30
+        `).all(),
+      ]);
+      return json({
+        role: administrator.role,
+        totals: {
+          users: users.total,
+          orders: orders.total,
+          payments: payments.total,
+        },
+        orders: recentOrders.results,
+      });
+    } catch (error) {
+      console.error("Admin overview query failed", error);
+      return json({ error: "Admin ma'lumotlarini olib bo'lmadi" }, 500);
+    }
+  }
+
+  const miniAppProgressMatch = path.match(/^\/api\/admin\/me\/orders\/(\d+)\/progress$/);
+  if (miniAppProgressMatch && request.method === "POST") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    const administrator = await db.prepare(
+      "SELECT 1 FROM administrators WHERE telegram_id = ?",
+    ).bind(user.id).first();
+    if (!administrator) return json({ error: "Administrator huquqi yo'q" }, 403);
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    if (!["pending", "processing", "completed", "cancelled"].includes(body.status)) {
+      return json({ error: "Noto'g'ri buyurtma holati" }, 400);
+    }
+    const orderId = Number(miniAppProgressMatch[1]);
+    const completed = Number(body.completed);
+    if (!Number.isSafeInteger(completed) || completed < 0) {
+      return json({ error: "Bajarilganlar soni noto'g'ri" }, 400);
+    }
+    try {
+      const order = await db.prepare(
+        "SELECT total_subscribers FROM orders WHERE id = ?",
+      ).bind(orderId).first();
+      if (!order) return json({ error: "Buyurtma topilmadi" }, 404);
+      if (completed > order.total_subscribers) {
+        return json({ error: "Bajarilganlar soni jami obunachilardan ko'p" }, 400);
+      }
+      await db.prepare(`
+        UPDATE orders SET completed_subscribers=?, status=?, completed_at=?
+        WHERE id=?
+      `).bind(
+        completed,
+        body.status,
+        body.status === "completed" ? new Date().toISOString() : null,
+        orderId,
+      ).run();
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin order update failed", error);
+      return json({ error: "Buyurtmani yangilab bo'lmadi" }, 500);
     }
   }
 
