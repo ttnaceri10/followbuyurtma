@@ -343,10 +343,20 @@ async function inspectAdvertiserChannel(env, channelUsername) {
   }
 }
 
-async function publishOrderMessage(request, env, order) {
+async function telegramPhotoUrl(env, fileId) {
+  const file = await telegramApi(env, "getFile", { file_id: fileId });
+  if (!file?.file_path) {
+    throw new Error("Telegram kanal rasmi fayl manzili topilmadi");
+  }
+  const filePath = file.file_path.split("/").map(encodeURIComponent).join("/");
+  return `https://api.telegram.org/file/bot${env.BOT_TOKEN}/${filePath}`;
+}
+
+export async function publishOrderMessage(request, env, order) {
   const channel = env.ORDER_CHANNEL_USERNAME || "@FollowBuyurtmalar";
-  const image = order.channel_photo_file_id ||
-    new URL("/miniapp/order-placeholder.svg", request.url).toString();
+  const image = order.channel_photo_file_id
+    ? await telegramPhotoUrl(env, order.channel_photo_file_id)
+    : new URL("/miniapp/order-placeholder.svg", request.url).toString();
   const message = await telegramApi(env, "sendPhoto", {
     chat_id: channel,
     photo: image,
