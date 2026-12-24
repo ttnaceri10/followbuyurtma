@@ -9,4 +9,4 @@ binding = "ASSETS"
 [[d1_databases]]
 binding = "DB"
 database_name = "follow-buyurtma-db"
-database_id = "replace-with-d1-database-id"
+database_id = "ef0a379e-be84-4cdd-86d7-babd68b3ac50"

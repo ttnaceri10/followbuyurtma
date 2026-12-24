@@ -1,0 +1,92 @@
+from urllib.parse import urljoin
+
+import httpx
+
+
+class D1Client:
+    def __init__(self, base_url: str, api_secret: str):
+        self.base_url = base_url.rstrip("/") + "/"
+        self.api_secret = api_secret
+        self.headers = {"X-API-Secret": api_secret}
+
+    def _url(self, path: str) -> str:
+        return urljoin(self.base_url, path.lstrip("/"))
+
+    def _request(self, method: str, path: str, **kwargs):
+        response = httpx.request(
+            method,
+            self._url(path),
+            headers=self.headers,
+            timeout=15,
+            **kwargs,
+        )
+        if response.status_code >= 400:
+            try:
+                detail = response.json().get("error") or response.json().get("detail")
+            except ValueError:
+                detail = response.text
+            raise ValueError(detail or f"Backend xatosi ({response.status_code})")
+        return response.json()
+
+    def ensure_user(self, telegram_id: int, username: str | None, first_name: str | None) -> None:
+        self._request(
+            "POST",
+            "/api/users/ensure",
+            json={"id": telegram_id, "username": username, "first_name": first_name},
+        )
+
+    def get_balance(self, telegram_id: int) -> int:
+        return self._request("GET", f"/api/users/{telegram_id}/balance")["balance"]
+
+    def create_order(self, telegram_id: int, subscribers: int, per_coin: int) -> dict:
+        return self._request(
+            "POST",
+            "/api/orders",
+            json={
+                "telegram_id": telegram_id,
+                "subscribers": subscribers,
+                "per_subscriber_upcoins": per_coin,
+            },
+        )
+
+    def list_orders(self, telegram_id: int) -> list[dict]:
+        return self._request("GET", f"/api/users/{telegram_id}/orders")["orders"]
+
+    def list_packages(self) -> list[dict]:
+        return self._request("GET", "/api/packages")["packages"]
+
+    def create_payment(self, telegram_id: int, package_id: int) -> dict:
+        return self._request(
+            "POST",
+            "/api/payments",
+            json={"telegram_id": telegram_id, "package_id": package_id},
+        )
+
+    def complete_payment(self, payload: str, charge_id: str) -> bool:
+        try:
+            result = self._request(
+                "POST",
+                "/api/payments/complete",
+                json={"payload": payload, "charge_id": charge_id},
+            )
+            return result.get("ok") is True
+        except ValueError:
+            return False
+
+    def update_order_progress(self, order_id: int, completed: int, status: str) -> bool:
+        try:
+            self._request(
+                "POST",
+                f"/api/admin/orders/{order_id}/progress",
+                json={"completed": completed, "status": status},
+            )
+            return True
+        except ValueError:
+            return False
+
+    def refund_payment(self, charge_id: str) -> bool:
+        try:
+            self._request("POST", f"/api/admin/payments/{charge_id}/refund")
+            return True
+        except ValueError:
+            return False

@@ -8,15 +8,19 @@ from fastapi.staticfiles import StaticFiles
 from .bot import build_bot
 from .config import Settings
 from .database import Database
+from .d1_client import D1Client
 from .repository import Repository
 from .security import verify_telegram_init_data
 
 
 logging.basicConfig(level=logging.INFO)
 settings = Settings.from_env()
-database = Database(settings.database_url)
-database.migrate()
-repository = Repository(database)
+if settings.d1_api_url:
+    repository = D1Client(settings.d1_api_url, settings.api_secret)
+else:
+    database = Database(settings.database_url)
+    database.migrate()
+    repository = Repository(database)
 
 app = FastAPI(title="Follow Buyurtma")
 app.mount("/miniapp", StaticFiles(directory="miniapp", html=True), name="miniapp")

@@ -11,6 +11,7 @@ class Settings:
     admin_ids: frozenset[int]
     mini_app_url: str
     database_url: str
+    d1_api_url: str
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -27,4 +28,5 @@ class Settings:
             admin_ids=admin_ids,
             mini_app_url=os.getenv("MINI_APP_URL", ""),
             database_url=os.getenv("DATABASE_URL", "sqlite:///./follow_buyurtma.db"),
+            d1_api_url=os.getenv("D1_API_URL", ""),
         )

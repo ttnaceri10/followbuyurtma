@@ -2,6 +2,22 @@
 
 O'zbekcha Telegram bot va Mini App. Python backend: FastAPI + aiogram; bazani SQLite boshlang'ich migratsiya bilan boshqaradi.
 
+## Cloudflare D1 backend
+
+Production backend Cloudflare Workers va D1'dan foydalanadi:
+
+- Worker: `https://follow-buyurtma.updbackend.workers.dev`
+- D1: `follow-buyurtma-db`
+- Migratsiya: `npx wrangler d1 migrations apply follow-buyurtma-db --remote`
+- Deploy: `npm run deploy`
+
+Python botni D1 bilan boglash uchun `.env`ga quyidagini qo'shing:
+
+```env
+D1_API_URL=https://follow-buyurtma.updbackend.workers.dev
+API_SECRET=<Worker API_SECRET qiymati>
+```
+
 ## Tez ishga tushirish
 
 ```powershell
