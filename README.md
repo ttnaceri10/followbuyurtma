@@ -29,21 +29,43 @@ Copy-Item .env.example .env
 
 `.env` ichiga `BOT_TOKEN`, `BOT_USERNAME`, `WEBHOOK_URL`, `API_SECRET` va `ADMIN_IDS` qiymatlarini yozing.
 
-Cloudflare konfiguratsiyasi mavjud bo'lsa botni polling rejimida ishga tushirish:
+Mahalliy ishlab chiqishda botni polling rejimida ishga tushirish:
 
 ```powershell
 python -m app.run_bot
 ```
 
-Polling jarayoni uzluksiz ishlashi uchun server/VPS jarayon menejeri (masalan, systemd yoki Docker restart policy) ostida saqlang.
+Production webhook rejimida `app.run_bot` ni ishga tushirmang: u Telegram webhookini o'chirib, pollingni boshlaydi.
 
-Ishga tushirish:
+## Production: Cloudflare Worker + Vercel Python webhook
+
+Telegram update'lari Cloudflare Worker'dagi `/webhook` manziliga keladi. Worker `TELEGRAM_WEBHOOK_SECRET`ni tekshiradi va so'rovni Vercel'dagi FastAPI ilovasiga uzatadi; bot handlerlari Python/aiogram'da qoladi. Bu doimiy polling jarayoni emas: Vercel Python Function har bir webhook update'ini qayta ishlaydi.
+
+1. Repository'ni Vercel'ga import qiling va root directory sifatida loyiha ildizini tanlang. `requirements.txt` va `app/main.py` FastAPI ilovasini aniqlash uchun yetarli.
+2. Vercel Environment Variables'ga `BOT_TOKEN`, `BOT_USERNAME`, `ADMIN_IDS`, `API_SECRET`, `D1_API_URL`, `MINI_APP_URL` va `TELEGRAM_WEBHOOK_SECRET`ni kiriting. `API_SECRET` D1 Worker API siri bilan bir xil bo'lsin. `TELEGRAM_WEBHOOK_SECRET` esa faqat harf, raqam, `_` va `-` belgilaridan iborat bo'lib, Cloudflare'dagi qiymat bilan bir xil bo'lishi kerak. `REQUIRED_CHANNELS` ixtiyoriy.
+3. Python deployment URL'i tayyor bo'lgach, Cloudflare Worker secretlarini sozlang:
+
+   ```powershell
+   npx wrangler secret put PYTHON_WEBHOOK_URL
+   npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
+   npx wrangler deploy
+   ```
+
+   `PYTHON_WEBHOOK_URL` so'ralganda `https://<vercel-domain>/webhook`ni, Telegram sirida esa Vercel'da sozlangan ayni qiymatni kiriting.
+4. `.env`da `WEBHOOK_URL`ni `https://<worker-domain>/webhook` qilib, `BOT_TOKEN` va `TELEGRAM_WEBHOOK_SECRET`ni belgilang; Telegram webhookini bir marta sozlang:
+
+   ```powershell
+   python app/setup_webhook.py
+   ```
+
+Vercel va Cloudflare'ga bir xil `TELEGRAM_WEBHOOK_SECRET` berilishi shart. Python deployment ishlamasa Worker 5xx qaytaradi va Telegram update'ni qayta yuboradi. Polling va webhookni bir vaqtda ishlatmang.
+
+Oddiy FastAPI serverini lokal sinash:
 
 ```powershell
 $env:BOT_TOKEN="..."
 $env:API_SECRET="..."
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
-python app/setup_webhook.py
 ```
 
 Mini App: `https://domain/miniapp/`

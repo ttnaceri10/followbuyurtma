@@ -1,5 +1,6 @@
 import json
 import logging
+from pathlib import Path
 
 from aiogram.types import Update
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -23,7 +24,8 @@ else:
     repository = Repository(database)
 
 app = FastAPI(title="Follow Buyurtma")
-app.mount("/miniapp", StaticFiles(directory="miniapp", html=True), name="miniapp")
+miniapp_directory = Path(__file__).resolve().parent.parent / "miniapp"
+app.mount("/miniapp", StaticFiles(directory=miniapp_directory, html=True), name="miniapp")
 
 
 @app.on_event("shutdown")
@@ -61,7 +63,10 @@ async def webhook(
 ):
     if not bot or not dispatcher:
         raise HTTPException(status_code=503, detail="Bot sozlanmagan")
-    if not hmac_compare(x_telegram_bot_api_secret_token, settings.api_secret):
+    if not hmac_compare(
+        x_telegram_bot_api_secret_token,
+        settings.telegram_webhook_secret,
+    ):
         raise HTTPException(status_code=401, detail="Unauthorized")
     update = Update.model_validate(await request.json())
     await dispatcher.feed_update(bot, update)

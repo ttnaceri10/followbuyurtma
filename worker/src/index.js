@@ -883,11 +883,55 @@ async function readReferralStats(db, telegramId) {
   };
 }
 
+async function forwardTelegramWebhook(request, env) {
+  const expectedSecret = env.TELEGRAM_WEBHOOK_SECRET || "";
+  const suppliedSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
+  if (!expectedSecret || !constantTimeEqual(suppliedSecret, expectedSecret)) {
+    return json({ error: "Unauthorized" }, 401);
+  }
+  if (!env.PYTHON_WEBHOOK_URL) {
+    return json({ error: "Python webhook URL sozlanmagan" }, 503);
+  }
+
+  let target;
+  try {
+    target = new URL(env.PYTHON_WEBHOOK_URL);
+  } catch {
+    return json({ error: "Python webhook URL noto'g'ri" }, 503);
+  }
+  if (target.protocol !== "https:") {
+    return json({ error: "Python webhook URL HTTPS bo'lishi kerak" }, 503);
+  }
+
+  const upstream = await fetch(target, {
+    method: "POST",
+    headers: {
+      "Content-Type": request.headers.get("Content-Type") || "application/json",
+      "X-Telegram-Bot-Api-Secret-Token": suppliedSecret,
+    },
+    body: await request.arrayBuffer(),
+    redirect: "manual",
+  });
+  return new Response(upstream.body, {
+    status: upstream.status,
+    headers: {
+      "Content-Type": upstream.headers.get("Content-Type") || "application/json",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
 async function handleRequest(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
   const db = env.DB;
 
+  if (path === "/webhook") {
+    if (request.method !== "POST") {
+      return json({ error: "Method not allowed" }, 405);
+    }
+    return forwardTelegramWebhook(request, env);
+  }
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
   }

@@ -15,6 +15,7 @@ class Settings:
     bot_username: str
     webhook_url: str
     api_secret: str
+    telegram_webhook_secret: str
     admin_ids: frozenset[int]
     mini_app_url: str
     database_url: str
@@ -40,6 +41,10 @@ class Settings:
             bot_username=os.getenv("BOT_USERNAME", ""),
             webhook_url=os.getenv("WEBHOOK_URL", ""),
             api_secret=os.getenv("API_SECRET", ""),
+            telegram_webhook_secret=os.getenv(
+                "TELEGRAM_WEBHOOK_SECRET",
+                os.getenv("API_SECRET", ""),
+            ),
             admin_ids=admin_ids,
             mini_app_url=os.getenv("MINI_APP_URL", ""),
             database_url=os.getenv("DATABASE_URL", "sqlite:///./follow_buyurtma.db"),
