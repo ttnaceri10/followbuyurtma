@@ -1,6 +1,7 @@
 import logging
 import re
 
+import httpx
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
@@ -35,6 +36,7 @@ TEXTS = {
         "join_required": "Davom etish uchun quyidagi kanal/guruhlarga obuna bo'ling:\n{channels}\n\nObuna bo'lgach, «A'zolikni tekshirish» tugmasini bosing.",
         "not_subscribed": "Hali barcha kanal/guruhlarga obuna bo'lmagansiz.",
         "check_failed": "Obunani tekshirib bo'lmadi. Bot kanal/guruhga qo'shilganini tekshiring va qayta urinib ko'ring.",
+        "optional_channels": "Ixtiyoriy obuna kanallari:\n{channels}",
         "packages": "UPcoin paketini tanlang:",
         "package_missing": "Paket topilmadi. Qaytadan tanlang.",
         "orders_empty": "Hozircha buyurtmalar yo'q.",
@@ -58,6 +60,7 @@ TEXTS = {
         "join_required": "Чтобы продолжить, подпишитесь на каналы/группы:\n{channels}\n\nПосле подписки нажмите «Проверить подписку».",
         "not_subscribed": "Вы ещё не подписались на все каналы/группы.",
         "check_failed": "Не удалось проверить подписку. Убедитесь, что бот добавлен в канал/группу, и повторите попытку.",
+        "optional_channels": "Каналы для необязательной подписки:\n{channels}",
         "packages": "Выберите пакет UPcoin:",
         "package_missing": "Пакет не найден. Выберите ещё раз.",
         "orders_empty": "Заказов пока нет.",
@@ -81,6 +84,7 @@ TEXTS = {
         "join_required": "Subscribe to these channels/groups to continue:\n{channels}\n\nThen press “Check subscription”.",
         "not_subscribed": "You have not subscribed to all required channels/groups yet.",
         "check_failed": "Could not verify subscription. Ensure the bot is added to the channel/group and try again.",
+        "optional_channels": "Optional channels to follow:\n{channels}",
         "packages": "Choose an UPcoin package:",
         "package_missing": "Package not found. Please choose again.",
         "orders_empty": "You have no orders yet.",
@@ -148,6 +152,24 @@ def build_bot(settings: Settings, repository: Repository):
     def localized(lang: str, key: str, **values: object) -> str:
         return TEXTS.get(lang, TEXTS["uz"])[key].format(**values)
 
+    def subscription_channels() -> tuple[list[str], list[str]]:
+        required = list(settings.required_channels)
+        optional = []
+        read_channels = getattr(repository, "list_subscription_channels", None)
+        if callable(read_channels):
+            for channel in read_channels():
+                username = channel.get("chat_username")
+                subscription_type = channel.get("subscription_type")
+                if not isinstance(username, str) or not re.fullmatch(r"@[A-Za-z0-9_]{5,32}", username):
+                    raise ValueError("Backend obuna kanali noto'g'ri formatda")
+                if subscription_type == "required":
+                    required.append(username)
+                elif subscription_type == "optional":
+                    optional.append(username)
+                else:
+                    raise ValueError("Backend obuna turi noto'g'ri")
+        return list(dict.fromkeys(required)), list(dict.fromkeys(optional))
+
     def language_keyboard() -> ReplyKeyboardMarkup:
         return ReplyKeyboardMarkup(
             keyboard=[
@@ -201,9 +223,13 @@ def build_bot(settings: Settings, repository: Repository):
         rows.append([KeyboardButton(text=MENU_LABELS["cancel"][lang])])
         return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
 
-    async def membership_status(user_id: int) -> tuple[bool, list[str]]:
+    async def membership_status(
+        user_id: int,
+        channels: list[str] | None = None,
+    ) -> tuple[bool, list[str]]:
         missing = []
-        for channel in settings.required_channels:
+        required, _ = subscription_channels() if channels is None else (channels, [])
+        for channel in required:
             member = await bot.get_chat_member(chat_id=channel, user_id=user_id)
             if member.status not in {"member", "administrator", "creator"} and not (
                 member.status == "restricted" and getattr(member, "is_member", False)
@@ -212,10 +238,16 @@ def build_bot(settings: Settings, repository: Repository):
         return not missing, missing
 
     async def has_access(message: Message, user_id: int, lang: str) -> bool:
-        if not settings.required_channels:
+        try:
+            required, _ = subscription_channels()
+        except (ValueError, httpx.HTTPError):
+            logger.exception("Could not retrieve global subscription channels")
+            await message.answer(localized(lang, "check_failed"))
+            return False
+        if not required:
             return True
         try:
-            subscribed, missing = await membership_status(user_id)
+            subscribed, missing = await membership_status(user_id, required)
         except TelegramAPIError:
             logger.exception("Telegram channel membership check failed for user %s", user_id)
             await message.answer(localized(lang, "check_failed"))
@@ -231,13 +263,27 @@ def build_bot(settings: Settings, repository: Repository):
             return False
         return True
 
+    async def send_welcome(message: Message, lang: str) -> None:
+        await message.answer(localized(lang, "welcome"), reply_markup=main_menu(lang))
+        try:
+            _, optional = subscription_channels()
+        except (ValueError, httpx.HTTPError):
+            logger.exception("Could not retrieve optional subscription channels")
+            await message.answer(localized(lang, "check_failed"))
+            return
+        if optional:
+            links = "\n".join(
+                f"• {channel} — https://t.me/{channel[1:]}" for channel in optional
+            )
+            await message.answer(localized(lang, "optional_channels", channels=links))
+
     async def continue_start(message: Message, lang: str, notify_language: bool = False) -> None:
         if notify_language:
             await message.answer(localized(lang, "language_saved"))
         user = message.from_user
         if user and not await has_access(message, user.id, lang):
             return
-        await message.answer(localized(lang, "welcome"), reply_markup=main_menu(lang))
+        await send_welcome(message, lang)
 
     @router.message(CommandStart())
     async def start(message: Message) -> None:
@@ -311,7 +357,7 @@ def build_bot(settings: Settings, repository: Repository):
         lang = repository.get_language(user.id) or "uz"
         try:
             subscribed, _ = await membership_status(user.id)
-        except TelegramAPIError:
+        except (TelegramAPIError, ValueError, httpx.HTTPError):
             logger.exception("Telegram channel membership check failed for user %s", user.id)
             await message.answer(localized(lang, "check_failed"))
             return
@@ -321,7 +367,7 @@ def build_bot(settings: Settings, repository: Repository):
                 reply_markup=membership_keyboard(lang),
             )
             return
-        await message.answer(localized(lang, "welcome"), reply_markup=main_menu(lang))
+        await send_welcome(message, lang)
 
     @router.message(F.text.in_(set(MENU_LABELS["change_language"].values())))
     async def change_language_from_keyboard(message: Message) -> None:

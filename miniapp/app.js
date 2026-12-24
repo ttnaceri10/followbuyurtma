@@ -26,6 +26,9 @@ const statusNames = {
 let activeTab = "home";
 let allOrders = [];
 let contests = [];
+let globalSubscriptions = [];
+let subscriptionMessage = "";
+let subscriptionMessageIsError = false;
 let profile = null;
 let loadError = "";
 let notice = "";
@@ -33,6 +36,7 @@ let adminData = null;
 let adminError = "";
 let adminSection = "overview";
 let adminContests = [];
+let adminSubscriptions = null;
 let adminRoles = null;
 
 async function api(path, options = {}) {
@@ -101,6 +105,7 @@ function renderHome() {
       ${metric(active.length, "Faol buyurtma")}
       ${metric(doneSubscribers, "Bajarilgan")}
     </section>
+    ${renderGlobalSubscriptions(true)}
     <h2 class="section-title">Tadbirlar va konkurslar</h2>
     ${renderContestCards()}
     <section class="quick-card">
@@ -116,11 +121,18 @@ function renderHome() {
 function renderContestCards() {
   if (!contests.length) return `<div class="empty">Hozircha tadbir yoki konkurs yo‘q.</div>`;
   return `<div class="contest-list">${contests.map(contest => {
-    const channels = contest.required_channels.length
-      ? `<div class="contest-channels"><span>Obuna talab qilinadi:</span>${contest.required_channels.map(channel =>
+    const requiredChannels = contest.required_channels || [];
+    const optionalChannels = contest.optional_channels || [];
+    const channels = requiredChannels.length
+      ? `<div class="contest-channels"><strong>Majburiy obuna:</strong>${requiredChannels.map(channel =>
         `<a href="https://t.me/${encodeURIComponent(channel.slice(1))}" target="_blank" rel="noopener noreferrer">${escapeHtml(channel)}</a>`
       ).join("")}</div>`
-      : `<p class="form-hint">Obuna talabi yo‘q</p>`;
+      : `<p class="form-hint">${optionalChannels.length ? "Majburiy obuna talab qilinmaydi" : "Obuna talabi yo‘q"}</p>`;
+    const optionalLinks = optionalChannels.length
+      ? `<div class="contest-channels"><strong>Ixtiyoriy obuna:</strong>${optionalChannels.map(channel =>
+        `<a href="https://t.me/${encodeURIComponent(channel.slice(1))}" target="_blank" rel="noopener noreferrer">${escapeHtml(channel)}</a>`
+      ).join("")}</div>`
+      : "";
     const buttonText = contest.joined
       ? "Qatnashyapsiz"
       : contest.can_join ? "Konkursda qatnashish" : "Tez kunda boshlanadi";
@@ -136,6 +148,7 @@ function renderContestCards() {
           <span>Tugashi: ${escapeHtml(formatTashkent(contest.ends_at))}</span>
         </div>
         ${channels}
+        ${optionalLinks}
         <button class="primary-button" type="button" data-join-contest
           ${contest.joined || !contest.can_join ? "disabled" : ""}>
           ${buttonText}
@@ -144,6 +157,35 @@ function renderContestCards() {
       </article>
     `;
   }).join("")}</div>`;
+}
+
+function renderGlobalSubscriptions(includeOptional) {
+  const required = globalSubscriptions.filter(channel => channel.subscription_type === "required");
+  const optional = includeOptional
+    ? globalSubscriptions.filter(channel => channel.subscription_type === "optional")
+    : [];
+  if (!required.length && !optional.length) return "";
+  const channelLinks = channels => channels.map(channel => `
+    <a href="https://t.me/${encodeURIComponent(channel.chat_username.slice(1))}"
+      target="_blank" rel="noopener noreferrer">${escapeHtml(channel.chat_username)}</a>
+  `).join("");
+  return `
+    <section class="subscription-card">
+      <h2>${required.length ? "Xizmat uchun majburiy obuna" : "Ixtiyoriy obunalar"}</h2>
+      ${required.length ? `
+        <p class="form-hint">Davom etish uchun quyidagi kanal/guruhlarga obuna bo‘ling:</p>
+        <div class="subscription-links">${channelLinks(required)}</div>
+      ` : ""}
+      ${optional.length ? `
+        <p class="form-hint">Qo‘llab-quvvatlash uchun ixtiyoriy obuna bo‘ling:</p>
+        <div class="subscription-links">${channelLinks(optional)}</div>
+      ` : ""}
+      ${required.length ? `
+        <button class="secondary-button" type="button" data-check-subscriptions>A’zolikni tekshirish</button>
+        <div class="subscription-message ${subscriptionMessageIsError ? "error" : ""}" aria-live="polite">${escapeHtml(subscriptionMessage)}</div>
+      ` : ""}
+    </section>
+  `;
 }
 
 function renderOrderList(orders, emptyMessage, filter = "") {
@@ -251,10 +293,12 @@ function adminSectionNav(active) {
   const permissions = profile?.admin_permissions || [];
   const canManageContests = profile?.admin_role === "super_admin" || permissions.includes("contests.manage");
   const canManageRoles = profile?.admin_role === "super_admin" || permissions.includes("roles.manage");
+  const canManageSubscriptions = profile?.admin_role === "super_admin" || permissions.includes("subscriptions.manage");
   return `
     <div class="admin-section-nav">
       <button class="secondary-button ${active === "overview" ? "active" : ""}" type="button" data-admin-section="overview">Umumiy</button>
       ${canManageContests ? `<button class="secondary-button ${active === "contests" ? "active" : ""}" type="button" data-admin-section="contests">Konkurslar</button>` : ""}
+      ${canManageSubscriptions ? `<button class="secondary-button ${active === "subscriptions" ? "active" : ""}" type="button" data-admin-section="subscriptions">Obunalar</button>` : ""}
       ${canManageRoles ? `<button class="secondary-button ${active === "roles" ? "active" : ""}" type="button" data-admin-section="roles">Rollar</button>` : ""}
     </div>
   `;
@@ -278,8 +322,11 @@ function renderContestForm(contest = null) {
       <label class="field"><span>Tavsif</span>
         <textarea name="description" rows="3" maxlength="4000">${escapeHtml(contest?.description || "")}</textarea>
       </label>
-      <label class="field"><span>Talab qilinadigan public kanal/guruhlar (@username, har qatorda bittadan)</span>
-        <textarea name="channels" rows="3" placeholder="@kanal1&#10;@guruh1">${escapeHtml((contest?.channels || []).join("\n"))}</textarea>
+      <label class="field"><span>Majburiy obuna kanallari (@username, har qatorda bittadan)</span>
+        <textarea name="required_channels" rows="3" placeholder="@kanal1&#10;@guruh1">${escapeHtml((contest?.required_channels || contest?.channels || []).join("\n"))}</textarea>
+      </label>
+      <label class="field"><span>Ixtiyoriy obuna kanallari (@username, har qatorda bittadan)</span>
+        <textarea name="optional_channels" rows="3" placeholder="@tavsiya">${escapeHtml((contest?.optional_channels || []).join("\n"))}</textarea>
       </label>
       <div class="date-fields">
         <label class="field"><span>Boshlanishi</span><input name="starts_at" type="datetime-local" value="${localDateTime(contest?.starts_at)}"></label>
@@ -313,6 +360,39 @@ function renderAdminContests() {
   `;
 }
 
+function renderAdminSubscriptions() {
+  if (!adminSubscriptions) return `<div class="empty">Obunalar yuklanmoqda...</div>`;
+  const form = channel => `
+    <form class="subscription-form form-card" data-subscription-id="${channel?.id || ""}">
+      <h3>${channel ? "Obunani tahrirlash" : "Yangi obuna qo‘shish"}</h3>
+      <label class="field"><span>Kanal/guruh username’i</span>
+        <input name="chat_username" maxlength="33" pattern="@[A-Za-z0-9_]{5,32}"
+          placeholder="@kanal_nomi" value="${escapeHtml(channel?.chat_username || "")}" required>
+      </label>
+      <label class="field"><span>Obuna turi</span>
+        <select name="subscription_type">
+          <option value="required" ${!channel || channel.subscription_type === "required" ? "selected" : ""}>Majburiy</option>
+          <option value="optional" ${channel?.subscription_type === "optional" ? "selected" : ""}>Ixtiyoriy</option>
+        </select>
+      </label>
+      <div class="form-actions">
+        <button class="primary-button" type="submit">${channel ? "Saqlash" : "Qo‘shish"}</button>
+        ${channel ? `<button class="secondary-button danger-button" type="button" data-delete-subscription="${Number(channel.id)}">O‘chirish</button>` : ""}
+      </div>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+  `;
+  const channels = adminSubscriptions.map(form).join("");
+  return `
+    <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
+    ${adminSectionNav("subscriptions")}
+    <h2 class="section-title">Majburiy va ixtiyoriy obunalar</h2>
+    <p class="form-hint">Majburiy obuna bot va Mini App amallarini cheklaydi. Ixtiyoriy kanallar faqat tavsiya qilinadi.</p>
+    ${form(null)}
+    ${channels || `<div class="empty">Hozircha obuna kanallari yo‘q.</div>`}
+  `;
+}
+
 function renderAdminRoles() {
   if (!adminRoles) return `<div class="empty">Role ma’lumotlari yuklanmoqda...</div>`;
   const isSuperAdmin = profile?.admin_role === "super_admin";
@@ -320,6 +400,7 @@ function renderAdminRoles() {
     ["orders.manage", "Buyurtmalarni boshqarish"],
     ["payments.refund", "To‘lovlarni qaytarish"],
     ["contests.manage", "Konkurslarni boshqarish"],
+    ["subscriptions.manage", "Umumiy obunalarni boshqarish"],
     ...(isSuperAdmin ? [["roles.manage", "Role yaratish va boshqarish"]] : []),
   ];
   const roleCards = adminRoles.roles.map(role => `
@@ -379,6 +460,7 @@ function renderAdminPanel() {
   }
   if (!adminData) return `<div class="empty">Admin ma’lumotlari yuklanmoqda...</div>`;
   if (adminSection === "contests") return renderAdminContests();
+  if (adminSection === "subscriptions") return renderAdminSubscriptions();
   if (adminSection === "roles") return renderAdminRoles();
   const totals = adminData.totals;
   const rows = adminData.orders.map(order => `
@@ -435,10 +517,15 @@ function render() {
     return;
   }
 
+  const subscriptionPrompt = activeTab !== "home" && activeTab !== "admin"
+    ? renderGlobalSubscriptions(false)
+    : "";
   if (activeTab === "home") page.innerHTML = renderHome();
-  if (activeTab === "orders" || activeTab === "history") page.innerHTML = renderOrdersTab(activeTab);
-  if (activeTab === "create") page.innerHTML = renderCreateOrder();
-  if (activeTab === "profile") page.innerHTML = renderProfile();
+  if (activeTab === "orders" || activeTab === "history") {
+    page.innerHTML = `${subscriptionPrompt}${renderOrdersTab(activeTab)}`;
+  }
+  if (activeTab === "create") page.innerHTML = `${subscriptionPrompt}${renderCreateOrder()}`;
+  if (activeTab === "profile") page.innerHTML = `${subscriptionPrompt}${renderProfile()}`;
   if (activeTab === "admin") page.innerHTML = renderAdminPanel();
 
   if (notice) {
@@ -452,6 +539,7 @@ function render() {
   bindContestJoin();
   bindContestForms();
   bindRoleForms();
+  bindSubscriptionForms();
 }
 
 function bindTabActions() {
@@ -462,6 +550,33 @@ function bindTabActions() {
   page.querySelectorAll("[data-admin-section]").forEach(button => {
     button.addEventListener("click", () => openAdminSection(button.dataset.adminSection));
   });
+  page.querySelector("[data-check-subscriptions]")?.addEventListener("click", checkSubscriptions);
+}
+
+async function checkSubscriptions() {
+  subscriptionMessage = "";
+  subscriptionMessageIsError = false;
+  render();
+  const button = page.querySelector("[data-check-subscriptions]");
+  if (button) button.disabled = true;
+  try {
+    const result = await api("/api/me/subscriptions/check", {
+      method: "POST",
+      body: "{}",
+    });
+    subscriptionMessage = result.subscribed
+      ? "Majburiy obunalar tasdiqlandi."
+      : `Obuna bo‘linmagan kanallar: ${result.missing_channels.join(", ")}`;
+    subscriptionMessageIsError = !result.subscribed;
+  } catch (error) {
+    subscriptionMessage = error.message;
+    subscriptionMessageIsError = true;
+  }
+  render();
+  page.querySelector(".subscription-message")?.classList.toggle(
+    "error",
+    subscriptionMessageIsError,
+  );
 }
 
 async function openAdminPanel() {
@@ -488,6 +603,8 @@ async function openAdminSection(section) {
       adminData = await api("/api/admin/me/overview");
     } else if (section === "contests") {
       adminContests = (await api("/api/admin/me/contests")).contests;
+    } else if (section === "subscriptions") {
+      adminSubscriptions = (await api("/api/admin/me/subscriptions")).channels;
     } else if (section === "roles") {
       adminRoles = await api("/api/admin/me/roles");
     }
@@ -567,7 +684,8 @@ function bindContestForms() {
       const payload = {
         title: form.elements.title.value,
         description: form.elements.description.value,
-        channels: form.elements.channels.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean),
+        required_channels: form.elements.required_channels.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean),
+        optional_channels: form.elements.optional_channels.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean),
         starts_at: dateToIso(form.elements.starts_at.value),
         ends_at: dateToIso(form.elements.ends_at.value),
         status: form.elements.status.value,
@@ -603,6 +721,57 @@ function bindContestForms() {
         });
         notice = "Konkurs o‘chirildi.";
         await openAdminSection("contests");
+      } catch (error) {
+        const message = button.closest("form").querySelector(".form-message");
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+}
+
+function bindSubscriptionForms() {
+  page.querySelectorAll(".subscription-form").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const message = form.querySelector(".form-message");
+      const button = form.querySelector('button[type="submit"]');
+      button.disabled = true;
+      try {
+        const subscriptionId = form.dataset.subscriptionId;
+        await api(
+          subscriptionId
+            ? `/api/admin/me/subscriptions/${encodeURIComponent(subscriptionId)}`
+            : "/api/admin/me/subscriptions",
+          {
+            method: subscriptionId ? "PUT" : "POST",
+            body: JSON.stringify({
+              chat_username: form.elements.chat_username.value,
+              subscription_type: form.elements.subscription_type.value,
+            }),
+          },
+        );
+        notice = subscriptionId ? "Obuna yangilandi." : "Obuna qo‘shildi.";
+        await openAdminSection("subscriptions");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-delete-subscription]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Obuna kanali o‘chirilsinmi?")) return;
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/subscriptions/${encodeURIComponent(button.dataset.deleteSubscription)}`, {
+          method: "DELETE",
+        });
+        notice = "Obuna o‘chirildi.";
+        await openAdminSection("subscriptions");
       } catch (error) {
         const message = button.closest("form").querySelector(".form-message");
         message.textContent = error.message;
@@ -746,14 +915,16 @@ function bindOrderForm() {
 }
 
 async function loadData() {
-  const [ordersData, profileData, contestData] = await Promise.all([
+  const [ordersData, profileData, contestData, subscriptionsData] = await Promise.all([
     api("/api/me/orders"),
     api("/api/me/profile"),
     api("/api/me/contests"),
+    api("/api/me/subscriptions"),
   ]);
   allOrders = ordersData.orders;
   profile = profileData.profile;
   contests = contestData.contests;
+  globalSubscriptions = subscriptionsData.channels;
 }
 
 navItems.forEach(item => {

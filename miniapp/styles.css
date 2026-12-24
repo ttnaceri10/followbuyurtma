@@ -59,6 +59,14 @@ h1 { margin: 2px 0 0; font-size: 26px; }
 .contest-dates { display: grid; gap: 4px; color: var(--muted); font-size: 11px; }
 .contest-channels { display: flex; flex-wrap: wrap; gap: 7px; color: var(--muted); font-size: 12px; }
 .contest-channels a { color: var(--cyan); text-decoration: none; }
+.subscription-card { display: grid; gap: 10px; padding: 16px; border: 1px solid rgba(157,114,255,.3); border-radius: 16px; background: rgba(157,114,255,.07); }
+.subscription-card h2 { margin: 0; font-size: 16px; }
+.subscription-card .form-hint { margin: 0; }
+.subscription-links { display: flex; flex-wrap: wrap; gap: 8px; }
+.subscription-links a { color: var(--cyan); text-decoration: none; overflow-wrap: anywhere; }
+.subscription-message { color: var(--green); font-size: 13px; }
+.subscription-message:empty { display: none; }
+.subscription-message.error { color: var(--danger); }
 .contest-message, .form-message { min-height: 0; color: var(--green); font-size: 13px; }
 .contest-message:empty, .form-message:empty { display: none; }
 .order { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; }

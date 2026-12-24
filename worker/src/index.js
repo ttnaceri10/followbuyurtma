@@ -1,7 +1,7 @@
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data, X-API-Secret",
-  "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+  "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
 };
 
 function json(data, status = 200) {
@@ -71,6 +71,7 @@ const ROLE_PERMISSIONS = [
   "payments.refund",
   "contests.manage",
   "roles.manage",
+  "subscriptions.manage",
 ];
 const CONTEST_STATUSES = ["draft", "active", "completed", "cancelled"];
 
@@ -138,21 +139,26 @@ function parseContestInput(body) {
   const title = typeof body.title === "string" ? body.title.trim() : "";
   const description = typeof body.description === "string" ? body.description.trim() : "";
   const status = body.status || "draft";
-  const channels = body.channels;
+  const requiredChannels = body.required_channels || body.channels || [];
+  const optionalChannels = body.optional_channels || [];
   if (!title || title.length > 120 || description.length > 4000) {
     throw authError("Konkurs nomi yoki tavsifi noto'g'ri", 400);
   }
   if (!CONTEST_STATUSES.includes(status)) {
     throw authError("Konkurs holati noto'g'ri", 400);
   }
-  if (!Array.isArray(channels) || channels.length > 20) {
+  if (!Array.isArray(requiredChannels) || !Array.isArray(optionalChannels) ||
+      requiredChannels.length + optionalChannels.length > 20) {
     throw authError("Kanallar ro'yxati noto'g'ri", 400);
   }
-  const normalizedChannels = channels.map(channel =>
+  const normalizeChannels = channels => channels.map(channel =>
     typeof channel === "string" ? channel.trim() : ""
   );
-  if (normalizedChannels.some(channel => !/^@[A-Za-z0-9_]{5,32}$/.test(channel)) ||
-      new Set(normalizedChannels).size !== normalizedChannels.length) {
+  const normalizedRequiredChannels = normalizeChannels(requiredChannels);
+  const normalizedOptionalChannels = normalizeChannels(optionalChannels);
+  const allChannels = [...normalizedRequiredChannels, ...normalizedOptionalChannels];
+  if (allChannels.some(channel => !/^@[A-Za-z0-9_]{5,32}$/.test(channel)) ||
+      new Set(allChannels).size !== allChannels.length) {
     throw authError("Faqat takrorlanmagan public @username kanallarni kiriting", 400);
   }
 
@@ -167,7 +173,29 @@ function parseContestInput(body) {
   if (startsAt && endsAt && new Date(endsAt) < new Date(startsAt)) {
     throw authError("Tugash sanasi boshlanish sanasidan oldin bo'lmasligi kerak", 400);
   }
-  return { title, description, status, channels: normalizedChannels, startsAt, endsAt };
+  return {
+    title,
+    description,
+    status,
+    requiredChannels: normalizedRequiredChannels,
+    optionalChannels: normalizedOptionalChannels,
+    startsAt,
+    endsAt,
+  };
+}
+
+function parseSubscriptionInput(body) {
+  const chatUsername = typeof body.chat_username === "string"
+    ? body.chat_username.trim()
+    : "";
+  const subscriptionType = body.subscription_type;
+  if (!/^@[A-Za-z0-9_]{5,32}$/.test(chatUsername)) {
+    throw authError("Public @username formatidagi kanal yoki guruh kiriting", 400);
+  }
+  if (!["required", "optional"].includes(subscriptionType)) {
+    throw authError("Obuna turi majburiy yoki ixtiyoriy bo'lishi kerak", 400);
+  }
+  return { chatUsername, subscriptionType };
 }
 
 async function isTelegramMember(chatUsername, telegramId, botToken) {
@@ -182,6 +210,35 @@ async function isTelegramMember(chatUsername, telegramId, botToken) {
   const member = result.result;
   return ["member", "administrator", "creator"].includes(member.status) ||
     (member.status === "restricted" && member.is_member === true);
+}
+
+async function checkRequiredSubscriptions(db, telegramId, botToken) {
+  const channels = await db.prepare(`
+    SELECT chat_username FROM subscription_channels
+    WHERE subscription_type = 'required' ORDER BY id
+  `).all();
+  const missing = [];
+  for (const channel of channels.results) {
+    if (!await isTelegramMember(channel.chat_username, telegramId, botToken)) {
+      missing.push(channel.chat_username);
+    }
+  }
+  return missing;
+}
+
+async function readContestChannels(db, contestId) {
+  const result = await db.prepare(`
+    SELECT chat_username, subscription_type
+    FROM contest_channels WHERE contest_id = ? ORDER BY id
+  `).bind(contestId).all();
+  return {
+    requiredChannels: result.results
+      .filter(channel => channel.subscription_type === "required")
+      .map(channel => channel.chat_username),
+    optionalChannels: result.results
+      .filter(channel => channel.subscription_type === "optional")
+      .map(channel => channel.chat_username),
+  };
 }
 
 async function requireAdmin(request, env, db, permission) {
@@ -237,6 +294,19 @@ async function handleRequest(request, env) {
       "SELECT id, name, upcoins, stars, description FROM coin_packages WHERE active = 1",
     ).all();
     return json({ packages: result.results });
+  }
+
+  if (path === "/api/subscriptions" && request.method === "GET") {
+    try {
+      requireApiSecret(request, env);
+      const result = await db.prepare(`
+        SELECT chat_username, subscription_type
+        FROM subscription_channels ORDER BY id
+      `).all();
+      return json({ channels: result.results });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 500);
+    }
   }
 
   if (path === "/api/users/ensure" && request.method === "POST") {
@@ -373,6 +443,48 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/subscriptions" && request.method === "GET") {
+    try {
+      await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    try {
+      const result = await db.prepare(`
+        SELECT chat_username, subscription_type
+        FROM subscription_channels ORDER BY id
+      `).all();
+      return json({ channels: result.results });
+    } catch (error) {
+      console.error("Subscription list query failed", error);
+      return json({ error: "Obuna kanallarini olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/subscriptions/check" && request.method === "POST") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    try {
+      const missingChannels = await checkRequiredSubscriptions(db, user.id, env.BOT_TOKEN);
+      return json({ subscribed: missingChannels.length === 0, missing_channels: missingChannels });
+    } catch (error) {
+      console.error("Global subscription membership check failed", error);
+      return json({
+        error: "Obunani tekshirib bo'lmadi. Bot kanal/guruhlarga qo'shilganini tekshiring.",
+      }, 502);
+    }
+  }
+
   if (path === "/api/me/orders" && request.method === "GET") {
     try {
       const user = await verifyTelegramInitData(
@@ -409,6 +521,18 @@ async function handleRequest(request, env) {
       );
     } catch (error) {
       return json({ error: error.message }, 401);
+    }
+    try {
+      const missingChannels = await checkRequiredSubscriptions(db, user.id, env.BOT_TOKEN);
+      if (missingChannels.length) {
+        return json({
+          error: "Davom etish uchun majburiy kanallarga obuna bo'ling",
+          missing_channels: missingChannels,
+        }, 403);
+      }
+    } catch (error) {
+      console.error("Order subscription check failed", error);
+      return json({ error: "Majburiy obunani tekshirib bo'lmadi" }, 502);
     }
     let body;
     try {
@@ -527,14 +651,13 @@ async function handleRequest(request, env) {
         ORDER BY CASE WHEN starts_at IS NULL THEN 0 ELSE 1 END, starts_at, id DESC
       `).bind(user.id, now).all();
       const contests = await Promise.all(result.results.map(async contest => {
-        const channels = await db.prepare(
-          "SELECT chat_username FROM contest_channels WHERE contest_id = ? ORDER BY id",
-        ).bind(contest.id).all();
+        const channels = await readContestChannels(db, contest.id);
         return {
           ...contest,
           joined: Boolean(contest.joined),
           can_join: !contest.starts_at || contest.starts_at <= now,
-          required_channels: channels.results.map(channel => channel.chat_username),
+          required_channels: channels.requiredChannels,
+          optional_channels: channels.optionalChannels,
         };
       }));
       return json({ contests });
@@ -566,25 +689,30 @@ async function handleRequest(request, env) {
       return json({ error: "Konkurs hali boshlanmagan" }, 409);
     }
 
-    const channelRows = await db.prepare(
-      "SELECT chat_username FROM contest_channels WHERE contest_id = ? ORDER BY id",
-    ).bind(contest.id).all();
-    const missingChannels = [];
     try {
-      for (const row of channelRows.results) {
-        if (!await isTelegramMember(row.chat_username, user.id, env.BOT_TOKEN)) {
-          missingChannels.push(row.chat_username);
+      const globalMissing = await checkRequiredSubscriptions(db, user.id, env.BOT_TOKEN);
+      if (globalMissing.length) {
+        return json({
+          error: "Davom etish uchun majburiy kanallarga obuna bo'ling",
+          missing_channels: globalMissing,
+        }, 403);
+      }
+      const contestChannels = await readContestChannels(db, contest.id);
+      const missingChannels = [];
+      for (const channel of contestChannels.requiredChannels) {
+        if (!await isTelegramMember(channel, user.id, env.BOT_TOKEN)) {
+          missingChannels.push(channel);
         }
+      }
+      if (missingChannels.length) {
+        return json({
+          error: "Qatnashish uchun barcha talab qilingan kanallarga obuna bo'ling.",
+          missing_channels: missingChannels,
+        }, 409);
       }
     } catch (error) {
       console.error("Contest channel membership check failed", error);
       return json({ error: "Kanal obunasini tekshirib bo'lmadi. Bot kanalga qo'shilganini tekshiring." }, 502);
-    }
-    if (missingChannels.length) {
-      return json({
-        error: "Qatnashish uchun barcha talab qilingan kanallarga obuna bo'ling.",
-        required_channels: missingChannels,
-      }, 409);
     }
 
     try {
@@ -704,10 +832,12 @@ async function handleRequest(request, env) {
         FROM contests ORDER BY created_at DESC
       `).all();
       const contests = await Promise.all(result.results.map(async contest => {
-        const channels = await db.prepare(
-          "SELECT chat_username FROM contest_channels WHERE contest_id = ? ORDER BY id",
-        ).bind(contest.id).all();
-        return { ...contest, channels: channels.results.map(item => item.chat_username) };
+        const channels = await readContestChannels(db, contest.id);
+        return {
+          ...contest,
+          required_channels: channels.requiredChannels,
+          optional_channels: channels.optionalChannels,
+        };
       }));
       return json({ contests });
     } catch (error) {
@@ -741,8 +871,13 @@ async function handleRequest(request, env) {
           input.status,
           authorization.access.user.id,
         ),
-        ...input.channels.map(channel => db.prepare(`
-          INSERT INTO contest_channels (contest_id, chat_username) VALUES (?, ?)
+        ...input.requiredChannels.map(channel => db.prepare(`
+          INSERT INTO contest_channels (contest_id, chat_username, subscription_type)
+          VALUES (?, ?, 'required')
+        `).bind(id, channel)),
+        ...input.optionalChannels.map(channel => db.prepare(`
+          INSERT INTO contest_channels (contest_id, chat_username, subscription_type)
+          VALUES (?, ?, 'optional')
         `).bind(id, channel)),
       ];
       await db.batch(statements);
@@ -780,8 +915,13 @@ async function handleRequest(request, env) {
         ),
         db.prepare("DELETE FROM contest_channels WHERE contest_id = ?")
           .bind(adminContestMatch[1]),
-        ...input.channels.map(channel => db.prepare(`
-          INSERT INTO contest_channels (contest_id, chat_username) VALUES (?, ?)
+        ...input.requiredChannels.map(channel => db.prepare(`
+          INSERT INTO contest_channels (contest_id, chat_username, subscription_type)
+          VALUES (?, ?, 'required')
+        `).bind(adminContestMatch[1], channel)),
+        ...input.optionalChannels.map(channel => db.prepare(`
+          INSERT INTO contest_channels (contest_id, chat_username, subscription_type)
+          VALUES (?, ?, 'optional')
         `).bind(adminContestMatch[1], channel)),
       ];
       const result = await db.batch(statements);
@@ -810,6 +950,95 @@ async function handleRequest(request, env) {
     } catch (error) {
       console.error("Admin contest deletion failed", error);
       return json({ error: "Konkursni o'chirib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/subscriptions" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(
+      request, env, db, "subscriptions.manage",
+    );
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await db.prepare(`
+        SELECT id, chat_username, subscription_type
+        FROM subscription_channels ORDER BY id
+      `).all();
+      return json({ channels: result.results });
+    } catch (error) {
+      console.error("Admin subscription list failed", error);
+      return json({ error: "Obuna kanallarini olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/subscriptions" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(
+      request, env, db, "subscriptions.manage",
+    );
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parseSubscriptionInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    try {
+      const result = await db.prepare(`
+        INSERT INTO subscription_channels (chat_username, subscription_type)
+        VALUES (?, ?)
+      `).bind(input.chatUsername, input.subscriptionType).run();
+      return json({ id: result.meta.last_row_id }, 201);
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE")) {
+        return json({ error: "Bu kanal yoki guruh allaqachon qo'shilgan" }, 409);
+      }
+      console.error("Admin subscription creation failed", error);
+      return json({ error: "Obuna kanalini qo'shib bo'lmadi" }, 500);
+    }
+  }
+
+  const adminSubscriptionMatch = path.match(/^\/api\/admin\/me\/subscriptions\/(\d+)$/);
+  if (adminSubscriptionMatch && request.method === "PUT") {
+    const authorization = await requireMiniAppPermission(
+      request, env, db, "subscriptions.manage",
+    );
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parseSubscriptionInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    try {
+      const result = await db.prepare(`
+        UPDATE subscription_channels
+        SET chat_username = ?, subscription_type = ?
+        WHERE id = ?
+      `).bind(input.chatUsername, input.subscriptionType, Number(adminSubscriptionMatch[1])).run();
+      if (result.meta.changes !== 1) return json({ error: "Obuna kanali topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE")) {
+        return json({ error: "Bu kanal yoki guruh allaqachon qo'shilgan" }, 409);
+      }
+      console.error("Admin subscription update failed", error);
+      return json({ error: "Obuna kanalini yangilab bo'lmadi" }, 500);
+    }
+  }
+
+  if (adminSubscriptionMatch && request.method === "DELETE") {
+    const authorization = await requireMiniAppPermission(
+      request, env, db, "subscriptions.manage",
+    );
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await db.prepare(
+        "DELETE FROM subscription_channels WHERE id = ?",
+      ).bind(Number(adminSubscriptionMatch[1])).run();
+      if (result.meta.changes !== 1) return json({ error: "Obuna kanali topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin subscription deletion failed", error);
+      return json({ error: "Obuna kanalini o'chirib bo'lmadi" }, 500);
     }
   }
 

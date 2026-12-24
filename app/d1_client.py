@@ -67,6 +67,9 @@ class D1Client:
     def list_packages(self) -> list[dict]:
         return self._request("GET", "/api/packages")["packages"]
 
+    def list_subscription_channels(self) -> list[dict]:
+        return self._request("GET", "/api/subscriptions")["channels"]
+
     def create_payment(self, telegram_id: int, package_id: int) -> dict:
         return self._request(
             "POST",

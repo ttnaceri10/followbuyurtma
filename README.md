@@ -56,9 +56,11 @@ Bot `/start` dan keyin tilni bir marta so'raydi va tanlovni D1'da saqlaydi; foyd
 
 ## Tadbirlar, konkurslar va admin rollari
 
-Mini App bosh sahifasida faol tadbir va konkurslar ko'rinadi. Konkursga kirish uchun obuna talab qilinsa, admin konkurs sozlamasiga public `@username` kanal yoki guruhlarini kiritadi. Telegram orqali obunani tekshirish uchun bot shu chatlarga qo'shilgan bo'lishi kerak.
+Mini App bosh sahifasida faol tadbir va konkurslar ko'rinadi. Admin Paneldagi **Obunalar** bo'limida global majburiy yoki ixtiyoriy public `@username` kanal/guruhlar boshqariladi. Majburiy obuna bot amallarini hamda Mini App'da buyurtma yaratish va konkursga qatnashishni cheklaydi; ixtiyoriy obuna faqat tavsiya qilinadi. Botdagi `.env` `REQUIRED_CHANNELS` eski sozlamasi ham qo'llab-quvvatlanadi.
 
-Admin Paneldagi **Konkurslar** bo'limi `contests.manage` ruxsatiga ega adminlarga konkurs yaratish, tahrirlash va o'chirish imkonini beradi. **Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `orders.manage`, `payments.refund`, `contests.manage`, `roles.manage`.
+Admin Paneldagi **Konkurslar** bo'limi `contests.manage` ruxsatiga ega adminlarga konkurs yaratish, tahrirlash va o'chirish imkonini beradi. Har bir konkursda majburiy obuna qatnashishni cheklaydi, ixtiyoriy obuna esa faqat tavsiya qilinadi. Telegram orqali tekshirish uchun bot tegishli chatlarga qo'shilgan bo'lishi kerak.
+
+**Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `orders.manage`, `payments.refund`, `contests.manage`, `subscriptions.manage`, `roles.manage`.
 
 D1 sxemasini yangilash migratsiyalar orqali bajariladi:
 
