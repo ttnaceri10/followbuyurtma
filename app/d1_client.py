@@ -4,10 +4,12 @@ import httpx
 
 
 class D1Client:
-    def __init__(self, base_url: str, api_secret: str):
+    def __init__(self, base_url: str, api_secret: str, admin_ids: frozenset[int] | None = None):
         self.base_url = base_url.rstrip("/") + "/"
         self.api_secret = api_secret
         self.headers = {"X-API-Secret": api_secret}
+        if admin_ids:
+            self.headers["X-Telegram-ID"] = str(next(iter(admin_ids)))
 
     def _url(self, path: str) -> str:
         return urljoin(self.base_url, path.lstrip("/"))

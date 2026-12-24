@@ -64,6 +64,16 @@ function requireApiSecret(request, env) {
   if (!env.API_SECRET || !supplied || !constantTimeEqual(supplied, env.API_SECRET)) {
     throw new Error("Unauthorized");
   }
+
+  async function requireAdmin(request, env, db) {
+    requireApiSecret(request, env);
+    const telegramId = Number(request.headers.get("X-Telegram-ID"));
+    if (!Number.isInteger(telegramId)) throw new Error("Administrator aniqlanmadi");
+    const administrator = await db.prepare(
+      "SELECT 1 FROM administrators WHERE telegram_id = ?",
+    ).bind(telegramId).first();
+    if (!administrator) throw new Error("Administrator huquqi yo'q");
+  }
 }
 
 function publicOrderId() {
@@ -327,11 +337,14 @@ async function handleRequest(request, env) {
         "SELECT 1 FROM payments WHERE telegram_charge_id = ?",
       ).bind(body.charge_id).first();
       if (existing) return json({ ok: false, reason: "Zaryad takrorlandi" }, 409);
+      const claim = await db.prepare(`
+        UPDATE payments SET status='completed', telegram_charge_id=?, completed_at=?
+        WHERE invoice_payload=? AND status='pending' AND telegram_charge_id IS NULL
+      `).bind(body.charge_id, new Date().toISOString(), body.payload).run();
+      if (claim.meta.changes !== 1) {
+        return json({ ok: false, reason: "To'lov qayta ishlangan" }, 409);
+      }
       await db.batch([
-        db.prepare(`
-          UPDATE payments SET status='completed', telegram_charge_id=?, completed_at=?
-          WHERE invoice_payload=? AND status='pending'
-        `).bind(body.charge_id, new Date().toISOString(), body.payload),
         db.prepare(
           "UPDATE wallets SET balance=balance+?, updated_at=? WHERE telegram_id=?",
         ).bind(payment.upcoins, new Date().toISOString(), payment.telegram_id),
@@ -349,7 +362,7 @@ async function handleRequest(request, env) {
   const progressMatch = path.match(/^\/api\/admin\/orders\/(\d+)\/progress$/);
   if (progressMatch && request.method === "POST") {
     try {
-      requireApiSecret(request, env);
+      await requireAdmin(request, env, db);
       const body = await request.json();
       if (!["pending", "processing", "completed", "cancelled"].includes(body.status)) {
         return json({ error: "Noto'g'ri holat" }, 400);
@@ -378,7 +391,7 @@ async function handleRequest(request, env) {
   const refundMatch = path.match(/^\/api\/admin\/payments\/(.+)\/refund$/);
   if (refundMatch && request.method === "POST") {
     try {
-      requireApiSecret(request, env);
+      await requireAdmin(request, env, db);
       const chargeId = decodeURIComponent(refundMatch[1]);
       const payment = await db.prepare(`
         SELECT * FROM payments

@@ -16,7 +16,7 @@ from .security import verify_telegram_init_data
 logging.basicConfig(level=logging.INFO)
 settings = Settings.from_env()
 if settings.d1_api_url:
-    repository = D1Client(settings.d1_api_url, settings.api_secret)
+    repository = D1Client(settings.d1_api_url, settings.api_secret, settings.admin_ids)
 else:
     database = Database(settings.database_url)
     database.migrate()

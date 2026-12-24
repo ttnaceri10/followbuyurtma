@@ -96,3 +96,6 @@ VALUES
   ('Boshlang`ich', 100, 100, '100 UPcoin', 1),
   ('Kengaytirilgan', 500, 450, '500 UPcoin', 1),
   ('Professional', 1000, 800, '1000 UPcoin', 1);
+
+INSERT OR IGNORE INTO administrators (telegram_id, role)
+VALUES (6465879965, 'super_admin');
