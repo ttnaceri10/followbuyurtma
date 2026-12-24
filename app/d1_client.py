@@ -30,12 +30,26 @@ class D1Client:
             raise ValueError(detail or f"Backend xatosi ({response.status_code})")
         return response.json()
 
-    def ensure_user(self, telegram_id: int, username: str | None, first_name: str | None) -> None:
+    def ensure_user(
+        self,
+        telegram_id: int,
+        username: str | None,
+        first_name: str | None,
+        referral_code: str | None = None,
+    ) -> None:
         self._request(
             "POST",
             "/api/users/ensure",
-            json={"id": telegram_id, "username": username, "first_name": first_name},
+            json={
+                "id": telegram_id,
+                "username": username,
+                "first_name": first_name,
+                "referral_code": referral_code,
+            },
         )
+
+    def get_referral_stats(self, telegram_id: int) -> dict:
+        return self._request("GET", f"/api/users/{telegram_id}/referrals")
 
     def record_activity(
         self,

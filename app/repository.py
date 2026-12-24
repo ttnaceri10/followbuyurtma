@@ -11,7 +11,13 @@ class Repository:
     def __init__(self, database):
         self.database = database
 
-    def ensure_user(self, telegram_id: int, username: str | None, first_name: str | None) -> None:
+    def ensure_user(
+        self,
+        telegram_id: int,
+        username: str | None,
+        first_name: str | None,
+        referral_code: str | None = None,
+    ) -> None:
         with self.database.connect() as connection:
             connection.execute(
                 """

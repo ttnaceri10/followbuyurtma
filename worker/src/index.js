@@ -80,6 +80,9 @@ const ROLE_PERMISSIONS = [
 ];
 const CONTEST_STATUSES = ["draft", "active", "completed", "cancelled"];
 const PROMO_REWARD_TYPES = ["upcoins", "discount_percent", "gift"];
+const REFERRER_REWARD_UPCOINS = 2;
+const INVITEE_REWARD_MIN_UPCOINS = 1;
+const INVITEE_REWARD_MAX_UPCOINS = 5;
 
 function authError(message, status) {
   const error = new Error(message);
@@ -331,15 +334,23 @@ function publicOrderId() {
 }
 
 async function ensureUser(db, user) {
-  await db.batch([
+  const referralCode = crypto.randomUUID().replace(/-/g, "").toUpperCase();
+  const statements = [
     db.prepare(`
-      INSERT INTO users (telegram_id, username, first_name, nickname)
-      VALUES (?, ?, ?, ?)
+      INSERT INTO users (telegram_id, username, first_name, nickname, referral_code)
+      VALUES (?, ?, ?, ?, ?)
       ON CONFLICT(telegram_id) DO UPDATE SET
         username=COALESCE(excluded.username, users.username),
         first_name=COALESCE(excluded.first_name, users.first_name),
-        nickname=COALESCE(users.nickname, excluded.nickname)
-    `).bind(user.id, user.username || null, user.first_name || null, user.first_name || null),
+        nickname=COALESCE(users.nickname, excluded.nickname),
+        referral_code=COALESCE(users.referral_code, excluded.referral_code)
+    `).bind(
+      user.id,
+      user.username || null,
+      user.first_name || null,
+      user.first_name || null,
+      referralCode,
+    ),
     db.prepare(
       "INSERT OR IGNORE INTO wallets (telegram_id, balance) VALUES (?, 0)",
     ).bind(user.id),
@@ -348,7 +359,95 @@ async function ensureUser(db, user) {
         last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE telegram_id = ?
     `).bind(user.id),
-  ]);
+  ];
+  const requestedCode = typeof user.referral_code === "string"
+    ? user.referral_code.trim().toUpperCase()
+    : "";
+  if (/^[A-F0-9]{32}$/.test(requestedCode)) {
+    statements.push(
+      db.prepare(`
+        INSERT OR IGNORE INTO wallets (telegram_id, balance)
+        SELECT telegram_id, 0 FROM users
+        WHERE referral_code = ? AND telegram_id != ? AND status = 'active'
+      `).bind(requestedCode, user.id),
+      db.prepare(`
+        INSERT OR IGNORE INTO referrals (referrer_telegram_id, referred_telegram_id)
+        SELECT referrer.telegram_id, ?
+        FROM users AS referrer
+        WHERE referrer.referral_code = ?
+          AND referrer.telegram_id != ?
+          AND referrer.status = 'active'
+          AND NOT EXISTS (
+            SELECT 1 FROM referrals
+            WHERE referred_telegram_id = ?
+          )
+          AND NOT EXISTS (
+            SELECT 1 FROM orders WHERE telegram_id = ?
+          )
+      `).bind(user.id, requestedCode, user.id, user.id, user.id),
+    );
+  }
+  await db.batch(statements);
+}
+
+function randomReferralBonus() {
+  const range = INVITEE_REWARD_MAX_UPCOINS - INVITEE_REWARD_MIN_UPCOINS + 1;
+  const limit = Math.floor(0x100000000 / range) * range;
+  let value;
+  do {
+    value = crypto.getRandomValues(new Uint32Array(1))[0];
+  } while (value >= limit);
+  return INVITEE_REWARD_MIN_UPCOINS + (value % range);
+}
+
+function referralRewardStatements(db, referredId, orderPublicId, inviteeReward, now) {
+  const referrerReference = `referral:${orderPublicId}:referrer`;
+  const inviteeReference = `referral:${orderPublicId}:invitee`;
+  return [
+    db.prepare(`
+      UPDATE referrals
+      SET status='rewarded', referrer_reward=?, invitee_reward=?, rewarded_at=?
+      WHERE referred_telegram_id=? AND status='pending'
+        AND EXISTS (
+          SELECT 1 FROM orders WHERE public_id=? AND telegram_id=?
+        )
+    `).bind(
+      REFERRER_REWARD_UPCOINS,
+      inviteeReward,
+      now,
+      referredId,
+      orderPublicId,
+      referredId,
+    ),
+    db.prepare(`
+      UPDATE wallets
+      SET balance=balance+?, updated_at=?
+      WHERE telegram_id=(
+        SELECT referrer_telegram_id FROM referrals
+        WHERE referred_telegram_id=? AND rewarded_at=?
+      ) AND changes()=1
+    `).bind(REFERRER_REWARD_UPCOINS, now, referredId, now),
+    db.prepare(`
+      INSERT INTO transactions (telegram_id, amount, type, reference)
+      SELECT referrer_telegram_id, referrer_reward, 'referral_reward', ?
+      FROM referrals
+      WHERE referred_telegram_id=? AND rewarded_at=? AND changes()=1
+    `).bind(referrerReference, referredId, now),
+    db.prepare(`
+      UPDATE wallets
+      SET balance=balance+(
+        SELECT invitee_reward FROM referrals WHERE referred_telegram_id=?
+      ), updated_at=?
+      WHERE telegram_id=?
+        AND EXISTS (SELECT 1 FROM transactions WHERE reference=?)
+    `).bind(referredId, now, referredId, referrerReference),
+    db.prepare(`
+      INSERT INTO transactions (telegram_id, amount, type, reference)
+      SELECT ?, invitee_reward, 'referral_reward', ?
+      FROM referrals
+      WHERE referred_telegram_id=? AND changes()=1
+    `).bind(referredId, inviteeReference, referredId),
+  ];
 }
 
 async function isUserBanned(db, telegramId) {
@@ -363,6 +462,31 @@ async function touchUser(db, telegramId) {
     UPDATE users SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
     WHERE telegram_id = ? AND status = 'active'
   `).bind(telegramId).run();
+}
+
+async function readReferralStats(db, telegramId) {
+  const [user, referrals, rewardsReceived] = await Promise.all([
+    db.prepare(
+      "SELECT referral_code FROM users WHERE telegram_id = ?",
+    ).bind(telegramId).first(),
+    db.prepare(`
+      SELECT COUNT(*) AS invited_count,
+             SUM(CASE WHEN status='rewarded' THEN 1 ELSE 0 END) AS rewarded_count,
+             COALESCE(SUM(referrer_reward), 0) AS earned_upcoins
+      FROM referrals WHERE referrer_telegram_id = ?
+    `).bind(telegramId).first(),
+    db.prepare(`
+      SELECT COALESCE(SUM(invitee_reward), 0) AS received_upcoins
+      FROM referrals WHERE referred_telegram_id = ? AND status='rewarded'
+    `).bind(telegramId).first(),
+  ]);
+  return {
+    referral_code: user?.referral_code || null,
+    invited_count: referrals?.invited_count || 0,
+    rewarded_count: referrals?.rewarded_count || 0,
+    earned_upcoins: referrals?.earned_upcoins || 0,
+    received_upcoins: rewardsReceived?.received_upcoins || 0,
+  };
 }
 
 async function handleRequest(request, env) {
@@ -434,6 +558,21 @@ async function handleRequest(request, env) {
         return json({ active: false, language: user?.language || "uz" });
       }
       return json({ active: true });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 500);
+    }
+  }
+
+  const botReferralsMatch = path.match(/^\/api\/users\/(\d+)\/referrals$/);
+  if (botReferralsMatch && request.method === "GET") {
+    try {
+      requireApiSecret(request, env);
+      const telegramId = Number(botReferralsMatch[1]);
+      if (await isUserBanned(db, telegramId)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
+      await touchUser(db, telegramId);
+      return json(await readReferralStats(db, telegramId));
     } catch (error) {
       return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 500);
     }
@@ -578,6 +717,28 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/referrals" && request.method === "GET") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    try {
+      await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
+      return json(await readReferralStats(db, user.id));
+    } catch (error) {
+      console.error("Referral stats query failed", error);
+      return json({ error: "Referral ma'lumotlarini olib bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/me/subscriptions" && request.method === "GET") {
     let user;
     try {
@@ -707,6 +868,7 @@ async function handleRequest(request, env) {
 
       const publicId = publicOrderId();
       const now = new Date().toISOString();
+      const inviteeReward = randomReferralBonus();
       const results = await db.batch([
         db.prepare(`
           UPDATE wallets
@@ -726,6 +888,7 @@ async function handleRequest(request, env) {
             SELECT 1 FROM orders WHERE public_id = ? AND telegram_id = ?
           )
         `).bind(user.id, -total, publicId, publicId, user.id),
+        ...referralRewardStatements(db, user.id, publicId, inviteeReward, now),
       ]);
       if (results[0].meta.changes !== 1 || results[1].meta.changes !== 1) {
         return json({ error: "UPcoin yetarli emas" }, 409);
@@ -734,6 +897,12 @@ async function handleRequest(request, env) {
         order_id: results[1].meta.last_row_id,
         public_id: publicId,
         total_upcoins: total,
+        referral_rewards: results[3].meta.changes === 1
+          ? {
+            referrer_upcoins: REFERRER_REWARD_UPCOINS,
+            invitee_upcoins: inviteeReward,
+          }
+          : null,
       }, 201);
     } catch (error) {
       console.error("Mini App order creation failed", error);
@@ -1718,47 +1887,68 @@ async function handleRequest(request, env) {
   if (path === "/api/orders" && request.method === "POST") {
     try {
       requireApiSecret(request, env);
-      const body = await request.json();
-      const telegramId = Number(body.telegram_id);
-      const subscribers = Number(body.subscribers);
-      const perCoin = Number(body.per_subscriber_upcoins);
-      if (!Number.isInteger(telegramId) || !Number.isInteger(subscribers) || subscribers < 1 ||
-          !Number.isInteger(perCoin) || perCoin < 1) {
-        return json({ error: "Parametrlar noto'g'ri" }, 400);
-      }
-      const total = subscribers * perCoin;
-      const publicId = publicOrderId();
-      const wallet = await db.prepare(
-        "SELECT balance FROM wallets WHERE telegram_id = ?",
-      ).bind(telegramId).first();
-      if (!wallet || wallet.balance < total) {
-        return json({ error: "UPcoin yetarli emas" }, 409);
-      }
-      const now = new Date().toISOString();
-      const debit = await db.prepare(
-        "UPDATE wallets SET balance = balance - ?, updated_at = ? WHERE telegram_id = ? AND balance >= ?",
-      ).bind(total, now, telegramId, total).run();
-      if (debit.meta.changes !== 1) {
-        return json({ error: "UPcoin yetarli emas" }, 409);
-      }
-      const statements = await db.batch([
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov ma'lumotlari noto'g'ri" }, 400);
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ error: "So'rov ma'lumotlari noto'g'ri" }, 400);
+    }
+    const telegramId = Number(body.telegram_id);
+    const subscribers = Number(body.subscribers);
+    const perCoin = Number(body.per_subscriber_upcoins);
+    if (!Number.isInteger(telegramId) || !Number.isInteger(subscribers) || subscribers < 1 ||
+        !Number.isInteger(perCoin) || perCoin < 1) {
+      return json({ error: "Parametrlar noto'g'ri" }, 400);
+    }
+    const total = subscribers * perCoin;
+    const publicId = publicOrderId();
+    const now = new Date().toISOString();
+    const inviteeReward = randomReferralBonus();
+    try {
+      const results = await db.batch([
+        db.prepare(`
+          UPDATE wallets SET balance=balance-?, updated_at=?
+          WHERE telegram_id=? AND balance>=?
+        `).bind(total, now, telegramId, total),
         db.prepare(`
           INSERT INTO orders
-            (public_id, telegram_id, total_subscribers, per_subscriber_upcoins, total_upcoins, status)
-          VALUES (?, ?, ?, ?, ?, 'pending')
+            (public_id, telegram_id, total_subscribers, per_subscriber_upcoins,
+             total_upcoins, status)
+          SELECT ?, ?, ?, ?, ?, 'pending'
+          WHERE changes()=1
         `).bind(publicId, telegramId, subscribers, perCoin, total),
         db.prepare(`
           INSERT INTO transactions (telegram_id, amount, type, reference)
-          VALUES (?, ?, 'order_charge', ?)
-        `).bind(telegramId, -total, publicId),
+          SELECT ?, ?, 'order_charge', ?
+          WHERE EXISTS (
+            SELECT 1 FROM orders WHERE public_id=? AND telegram_id=?
+          )
+        `).bind(telegramId, -total, publicId, publicId, telegramId),
+        ...referralRewardStatements(db, telegramId, publicId, inviteeReward, now),
       ]);
+      if (results[0].meta.changes !== 1 || results[1].meta.changes !== 1) {
+        return json({ error: "UPcoin yetarli emas" }, 409);
+      }
       return json({
-        order_id: statements[0].meta.last_row_id,
+        order_id: results[1].meta.last_row_id,
         public_id: publicId,
         total_upcoins: total,
+        referral_rewards: results[3].meta.changes === 1
+          ? {
+            referrer_upcoins: REFERRER_REWARD_UPCOINS,
+            invitee_upcoins: inviteeReward,
+          }
+          : null,
       }, 201);
     } catch (error) {
-      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+      console.error("Bot order creation failed", error);
+      return json({ error: "Buyurtmani yaratib bo'lmadi" }, 500);
     }
   }
 

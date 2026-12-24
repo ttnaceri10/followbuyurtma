@@ -105,6 +105,13 @@ th { color: var(--muted); font-weight: 700; }
 .profile-row:last-child { padding-bottom: 0; border-bottom: 0; }
 .profile-row span { color: var(--muted); font-size: 13px; }
 .profile-row strong { text-align: right; overflow-wrap: anywhere; font-size: 14px; }
+.referral-card { display: grid; gap: 12px; padding: 16px; border: 1px solid rgba(53,215,255,.24); border-radius: 16px; background: linear-gradient(145deg, rgba(53,215,255,.08), var(--card) 60%); }
+.referral-card h2 { margin: 0; font-size: 17px; }
+.referral-code { display: flex; justify-content: space-between; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: #0e111b; }
+.referral-code span { color: var(--muted); font-size: 12px; }
+.referral-code strong { overflow-wrap: anywhere; color: var(--cyan); font-size: 13px; }
+.referral-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.referral-card .form-hint { line-height: 1.5; }
 .admin-access { display: grid; gap: 14px; padding: 16px; border: 1px solid rgba(53,215,255,.25); border-radius: 16px; background: rgba(53,215,255,.06); }
 .admin-access h2 { margin: 0 0 5px; font-size: 17px; }
 .admin-access p { margin: 0; color: var(--muted); font-size: 13px; }

@@ -44,6 +44,7 @@ let globalSubscriptions = [];
 let subscriptionMessage = "";
 let subscriptionMessageIsError = false;
 let profile = null;
+let referralData = null;
 let loadError = "";
 let notice = "";
 let adminData = null;
@@ -313,6 +314,17 @@ function renderProfile() {
       <div class="profile-row"><span>UPcoin balans</span><strong>${escapeHtml(profile.balance)} UPcoin</strong></div>
       <div class="profile-row"><span>Til</span><strong>${escapeHtml(languageNames[profile.language] || "Tanlanmagan")}</strong></div>
       <div class="profile-row"><span>Ro‘yxatdan o‘tgan</span><strong>${escapeHtml(formatTashkent(profile.registered_at))}</strong></div>
+    </section>
+    <section class="referral-card">
+      <h2>Do‘st taklif qilish</h2>
+      <div class="referral-code"><span>Referral kodingiz</span><strong>${escapeHtml(referralData?.referral_code || "—")}</strong></div>
+      <div class="referral-stats">
+        ${metric(referralData?.invited_count ?? 0, "Taklif qilingan")}
+        ${metric(referralData?.rewarded_count ?? 0, "Birinchi buyurtma")}
+        ${metric(referralData?.earned_upcoins ?? 0, "Takliflardan UPcoin")}
+        ${metric(referralData?.received_upcoins ?? 0, "Siz olgan bonus")}
+      </div>
+      <p class="form-hint">Taklif havolasini olish uchun botdagi “Do‘st taklif qilish” tugmasini yoki /referral buyrug‘ini bosing, so‘ng do‘stlaringizga yuboring. U birinchi buyurtmasini yaratganda sizga 2 UPcoin, unga esa tasodifiy 1–5 UPcoin bonus beriladi.</p>
     </section>
     ${profile.is_admin ? `
       <section class="admin-access">
@@ -1446,7 +1458,7 @@ function bindOrderForm() {
     button.disabled = true;
     message.textContent = "";
     try {
-      await api("/api/me/orders", {
+      const orderResult = await api("/api/me/orders", {
         method: "POST",
         body: JSON.stringify({
           subscribers,
@@ -1455,7 +1467,10 @@ function bindOrderForm() {
       });
       await loadData();
       activeTab = "orders";
-      notice = "Buyurtma yaratildi.";
+      const referralBonus = orderResult.referral_rewards?.invitee_upcoins;
+      notice = referralBonus
+        ? `Buyurtma yaratildi. Sizga ${referralBonus} UPcoin referral bonusi berildi.`
+        : "Buyurtma yaratildi.";
       render();
     } catch (error) {
       message.textContent = error.message;
@@ -1466,15 +1481,17 @@ function bindOrderForm() {
 }
 
 async function loadData() {
-  const [ordersData, profileData, eventData, contestData, subscriptionsData] = await Promise.all([
+  const [ordersData, profileData, referralStats, eventData, contestData, subscriptionsData] = await Promise.all([
     api("/api/me/orders"),
     api("/api/me/profile"),
+    api("/api/me/referrals"),
     api("/api/me/events"),
     api("/api/me/contests"),
     api("/api/me/subscriptions"),
   ]);
   allOrders = ordersData.orders;
   profile = profileData.profile;
+  referralData = referralStats;
   events = eventData.events;
   contests = contestData.contests;
   globalSubscriptions = subscriptionsData.channels;

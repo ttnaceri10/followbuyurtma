@@ -34,6 +34,10 @@ TEXTS = {
         "language_usage": "Tilni o'zgartirish: /lang uz, /lang rus yoki /lang eng",
         "welcome": "Follow Buyurtma xizmatiga xush kelibsiz.",
         "banned": "Hisobingiz bloklangan. Yordam uchun administratorga murojaat qiling.",
+        "referral": "📨 Do‘st taklif qilish",
+        "referral_unavailable": "Referral ma’lumotlarini hozir olib bo‘lmadi.",
+        "referral_summary": "Taklif havolangiz:\n{link}\n\nTaklif qilinganlar: {invited}\nBirinchi buyurtma qilganlar: {rewarded}\nTakliflardan daromad: {earned} UPcoin\nO‘zingiz olgan referral bonuslari: {received} UPcoin\n\nDo‘stingiz birinchi buyurtmasini yaratganda, sizga 2 UPcoin, unga esa tasodifiy 1–5 UPcoin bonus beriladi.",
+        "referral_order_bonus": "Referral bonusi: sizga {amount} UPcoin berildi.",
         "join_required": "Davom etish uchun quyidagi kanal/guruhlarga obuna bo'ling:\n{channels}\n\nObuna bo'lgach, «A'zolikni tekshirish» tugmasini bosing.",
         "not_subscribed": "Hali barcha kanal/guruhlarga obuna bo'lmagansiz.",
         "check_failed": "Obunani tekshirib bo'lmadi. Bot kanal/guruhga qo'shilganini tekshiring va qayta urinib ko'ring.",
@@ -46,6 +50,7 @@ TEXTS = {
         "order_help": "Format: /order <obunachilar soni> <har bir obunachi uchun UPcoin>",
         "positive_numbers": "Ikkala qiymat ham musbat butun son bo'lishi kerak.",
         "insufficient": "UPcoin yetarli emas.",
+        "order_failed": "Buyurtmani yaratishda xatolik yuz berdi. Keyinroq qayta urinib ko'ring.",
         "order_created": "Buyurtma yaratildi: {order}\nJami: {amount} UPcoin",
         "payment_ok": "To'lov tasdiqlandi. UPcoin balansingizga qo'shildi.",
         "payment_duplicate": "To'lov qayta ishlangan yoki topilmadi.",
@@ -59,6 +64,10 @@ TEXTS = {
         "language_usage": "Сменить язык: /lang uz, /lang rus или /lang eng",
         "welcome": "Добро пожаловать в Follow Buyurtma.",
         "banned": "Ваш аккаунт заблокирован. Обратитесь к администратору за помощью.",
+        "referral": "📨 Пригласить друга",
+        "referral_unavailable": "Не удалось получить данные рефералов.",
+        "referral_summary": "Ваша ссылка:\n{link}\n\nПриглашено: {invited}\nСоздали первый заказ: {rewarded}\nЗаработано на приглашениях: {earned} UPcoin\nПолучено реферальных бонусов: {received} UPcoin\n\nКогда друг создаст первый заказ, вы получите 2 UPcoin, а он — случайный бонус 1–5 UPcoin.",
+        "referral_order_bonus": "Реферальный бонус: вам начислено {amount} UPcoin.",
         "join_required": "Чтобы продолжить, подпишитесь на каналы/группы:\n{channels}\n\nПосле подписки нажмите «Проверить подписку».",
         "not_subscribed": "Вы ещё не подписались на все каналы/группы.",
         "check_failed": "Не удалось проверить подписку. Убедитесь, что бот добавлен в канал/группу, и повторите попытку.",
@@ -71,6 +80,7 @@ TEXTS = {
         "order_help": "Формат: /order <количество подписчиков> <UPcoin на подписчика>",
         "positive_numbers": "Оба значения должны быть положительными целыми числами.",
         "insufficient": "Недостаточно UPcoin.",
+        "order_failed": "Не удалось создать заказ. Попробуйте позже.",
         "order_created": "Заказ создан: {order}\nВсего: {amount} UPcoin",
         "payment_ok": "Оплата подтверждена. UPcoin зачислены на ваш баланс.",
         "payment_duplicate": "Платёж уже обработан или не найден.",
@@ -84,6 +94,10 @@ TEXTS = {
         "language_usage": "Change language: /lang uz, /lang rus, or /lang eng",
         "welcome": "Welcome to Follow Buyurtma.",
         "banned": "Your account is blocked. Please contact an administrator for help.",
+        "referral": "📨 Invite a friend",
+        "referral_unavailable": "Referral information is currently unavailable.",
+        "referral_summary": "Your invite link:\n{link}\n\nInvited: {invited}\nCreated a first order: {rewarded}\nEarned from invites: {earned} UPcoin\nReferral bonuses received: {received} UPcoin\n\nWhen your friend creates their first order, you receive 2 UPcoin and they receive a random 1–5 UPcoin bonus.",
+        "referral_order_bonus": "Referral bonus: {amount} UPcoin credited to you.",
         "join_required": "Subscribe to these channels/groups to continue:\n{channels}\n\nThen press “Check subscription”.",
         "not_subscribed": "You have not subscribed to all required channels/groups yet.",
         "check_failed": "Could not verify subscription. Ensure the bot is added to the channel/group and try again.",
@@ -96,6 +110,7 @@ TEXTS = {
         "order_help": "Format: /order <subscriber count> <UPcoin per subscriber>",
         "positive_numbers": "Both values must be positive integers.",
         "insufficient": "Not enough UPcoin.",
+        "order_failed": "The order could not be created. Please try again later.",
         "order_created": "Order created: {order}\nTotal: {amount} UPcoin",
         "payment_ok": "Payment confirmed. UPcoin have been added to your balance.",
         "payment_duplicate": "This payment was already processed or was not found.",
@@ -128,6 +143,11 @@ MENU_LABELS = {
         "uz": "📊 Mini App",
         "rus": "📊 Mini App",
         "eng": "📊 Mini App",
+    },
+    "referral": {
+        "uz": "📨 Do‘st taklif qilish",
+        "rus": "📨 Пригласить друга",
+        "eng": "📨 Invite a friend",
     },
     "change_language": {
         "uz": "🌐 Tilni o'zgartirish",
@@ -220,6 +240,7 @@ def build_bot(settings: Settings, repository: Repository):
                     web_app=WebAppInfo(url=settings.mini_app_url),
                 )
             ])
+        rows.append([KeyboardButton(text=MENU_LABELS["referral"][lang])])
         rows.append([KeyboardButton(text=MENU_LABELS["change_language"][lang])])
         return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
 
@@ -298,6 +319,36 @@ def build_bot(settings: Settings, repository: Repository):
             )
             await message.answer(localized(lang, "optional_channels", channels=links))
 
+    async def send_referral_info(message: Message, lang: str) -> None:
+        user = message.from_user
+        get_referral_stats = getattr(repository, "get_referral_stats", None)
+        bot_username = settings.bot_username.strip().lstrip("@")
+        if not user or not callable(get_referral_stats) or not re.fullmatch(
+            r"[A-Za-z0-9_]{5,32}", bot_username,
+        ):
+            await message.answer(localized(lang, "referral_unavailable"))
+            return
+        try:
+            stats = get_referral_stats(user.id)
+        except (ValueError, httpx.HTTPError):
+            logger.exception("Could not retrieve referral data for user %s", user.id)
+            await message.answer(localized(lang, "referral_unavailable"))
+            return
+        code = stats.get("referral_code")
+        if not isinstance(code, str) or not re.fullmatch(r"[A-F0-9]{32}", code):
+            await message.answer(localized(lang, "referral_unavailable"))
+            return
+        link = f"https://t.me/{bot_username}?start=ref_{code}"
+        await message.answer(localized(
+            lang,
+            "referral_summary",
+            link=link,
+            invited=stats.get("invited_count", 0),
+            rewarded=stats.get("rewarded_count", 0),
+            earned=stats.get("earned_upcoins", 0),
+            received=stats.get("received_upcoins", 0),
+        ))
+
     async def continue_start(message: Message, lang: str, notify_language: bool = False) -> None:
         if notify_language:
             await message.answer(localized(lang, "language_saved"))
@@ -307,11 +358,17 @@ def build_bot(settings: Settings, repository: Repository):
         await send_welcome(message, lang)
 
     @router.message(CommandStart())
-    async def start(message: Message) -> None:
+    async def start(message: Message, command: CommandObject) -> None:
         user = message.from_user
         if not user:
             return
-        repository.ensure_user(user.id, user.username, user.first_name)
+        referral_code = None
+        start_argument = (command.args or "").strip()
+        if start_argument.startswith("ref_"):
+            candidate = start_argument.removeprefix("ref_").upper()
+            if re.fullmatch(r"[A-F0-9]{32}", candidate):
+                referral_code = candidate
+        repository.ensure_user(user.id, user.username, user.first_name, referral_code)
         lang = repository.get_language(user.id)
         if lang not in TEXTS:
             await message.answer(
@@ -416,6 +473,20 @@ def build_bot(settings: Settings, repository: Repository):
             reply_markup=language_keyboard(),
         )
 
+    @router.message(Command("referral"))
+    async def referral_command(message: Message) -> None:
+        user = message.from_user
+        if not user:
+            return
+        await send_referral_info(message, repository.get_language(user.id) or "uz")
+
+    @router.message(F.text.in_(set(MENU_LABELS["referral"].values())))
+    async def referral_menu(message: Message) -> None:
+        user = message.from_user
+        if not user:
+            return
+        await send_referral_info(message, repository.get_language(user.id) or "uz")
+
     @router.message(F.text.in_(set(MENU_LABELS["buy_coin"].values())))
     async def buy_coin(message: Message) -> None:
         user = message.from_user
@@ -518,21 +589,35 @@ def build_bot(settings: Settings, repository: Repository):
             return
         try:
             subscribers, per_coin = map(int, parts)
-            if subscribers < 1 or per_coin < 1:
-                raise ValueError
+        except ValueError:
+            await message.answer(localized(lang, "positive_numbers"))
+            return
+        if subscribers < 1 or per_coin < 1:
+            await message.answer(localized(lang, "positive_numbers"))
+            return
+        try:
             result = repository.create_order(user.id, subscribers, per_coin)
         except ValueError as exc:
             if str(exc) == "UPcoin yetarli emas":
                 await message.answer(localized(lang, "insufficient"))
             else:
-                await message.answer(localized(lang, "positive_numbers"))
+                logger.exception("Order creation failed for Telegram user %s", user.id)
+                await message.answer(localized(lang, "order_failed"))
             return
-        await message.answer(localized(
+        response = localized(
             lang,
             "order_created",
             order=result["public_id"],
             amount=result["total_upcoins"],
-        ))
+        )
+        referral_rewards = result.get("referral_rewards")
+        if referral_rewards:
+            response += "\n" + localized(
+                lang,
+                "referral_order_bonus",
+                amount=referral_rewards["invitee_upcoins"],
+            )
+        await message.answer(response)
 
     dispatcher.include_router(router)
     return bot, dispatcher
