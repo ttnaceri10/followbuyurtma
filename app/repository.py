@@ -230,7 +230,7 @@ class Repository:
                   (telegram_id, amount, type, reference)
                 VALUES (?, ?, 'refund', ?)
                 """,
-                (payment["telegram_id"], -payment["upcoins"], charge_id),
+                (payment["telegram_id"], -payment["upcoins"], f"refund:{charge_id}"),
             )
             connection.commit()
             return True
