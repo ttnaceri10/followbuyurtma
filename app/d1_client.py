@@ -1,4 +1,4 @@
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 import httpx
 
@@ -10,12 +10,16 @@ class D1Client:
         self.headers = {"X-API-Secret": api_secret}
         if admin_ids:
             self.headers["X-Telegram-ID"] = str(next(iter(admin_ids)))
+        self._client = httpx.Client(
+            timeout=15,
+            limits=httpx.Limits(keepalive_expiry=60),
+        )
 
     def _url(self, path: str) -> str:
         return urljoin(self.base_url, path.lstrip("/"))
 
     def _request(self, method: str, path: str, **kwargs):
-        response = httpx.request(
+        response = self._client.request(
             method,
             self._url(path),
             headers=self.headers,
@@ -29,6 +33,9 @@ class D1Client:
                 detail = response.text
             raise ValueError(detail or f"Backend xatosi ({response.status_code})")
         return response.json()
+
+    def close(self) -> None:
+        self._client.close()
 
     def ensure_user(
         self,
@@ -56,11 +63,18 @@ class D1Client:
         telegram_id: int,
         username: str | None,
         first_name: str | None,
+        include_subscription_channels: bool = False,
     ) -> dict:
+        payload: dict[str, str | bool | None] = {
+            "username": username,
+            "first_name": first_name,
+        }
+        if include_subscription_channels:
+            payload["include_subscription_channels"] = True
         return self._request(
             "POST",
             f"/api/users/{telegram_id}/activity",
-            json={"username": username, "first_name": first_name},
+            json=payload,
         )
 
     def get_balance(self, telegram_id: int) -> int:
@@ -76,7 +90,13 @@ class D1Client:
             json={"language": language},
         )
 
-    def create_order(self, telegram_id: int, subscribers: int, per_coin: int) -> dict:
+    def create_order(
+        self,
+        telegram_id: int,
+        subscribers: int,
+        per_coin: int,
+        channel_username: str | None = None,
+    ) -> dict:
         return self._request(
             "POST",
             "/api/orders",
@@ -84,6 +104,27 @@ class D1Client:
                 "telegram_id": telegram_id,
                 "subscribers": subscribers,
                 "per_subscriber_upcoins": per_coin,
+                "channel_username": channel_username,
+            },
+        )
+
+    def verify_order_subscription(
+        self,
+        public_id: str,
+        telegram_id: int,
+        username: str | None,
+        first_name: str | None,
+        last_name: str | None,
+    ) -> dict:
+        order_key = public_id.removeprefix("#")
+        return self._request(
+            "POST",
+            f"/api/orders/{quote(order_key, safe='')}/verify",
+            json={
+                "telegram_id": telegram_id,
+                "username": username,
+                "first_name": first_name,
+                "last_name": last_name,
             },
         )
 

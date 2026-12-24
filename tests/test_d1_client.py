@@ -1,4 +1,23 @@
+import pytest
+
+from app import d1_client
 from app.d1_client import D1Client
+
+
+@pytest.fixture(autouse=True)
+def shared_http_client_uses_mocked_requests(monkeypatch):
+    class Client:
+        def __init__(self, timeout, limits):
+            self.timeout = timeout
+            self.limits = limits
+
+        def request(self, method, url, **kwargs):
+            return d1_client.httpx.request(method, url, **kwargs)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(d1_client.httpx, "Client", Client)
 
 
 def test_record_activity_uses_authenticated_user_endpoint(monkeypatch) -> None:
@@ -33,6 +52,32 @@ def test_record_activity_uses_authenticated_user_endpoint(monkeypatch) -> None:
     assert request_data["json"] == {"username": "ali", "first_name": "Ali"}
 
 
+def test_record_activity_can_include_subscription_channels(monkeypatch) -> None:
+    request_data = {}
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict:
+            return {"active": True, "language": "uz"}
+
+    def fake_request(method, url, **kwargs):
+        request_data.update(method=method, url=url, **kwargs)
+        return Response()
+
+    monkeypatch.setattr("app.d1_client.httpx.request", fake_request)
+    client = D1Client("https://example.workers.dev", "test-secret")
+
+    client.record_activity(42, "ali", "Ali", include_subscription_channels=True)
+
+    assert request_data["json"] == {
+        "username": "ali",
+        "first_name": "Ali",
+        "include_subscription_channels": True,
+    }
+
+
 def test_referral_code_is_sent_when_ensuring_user(monkeypatch) -> None:
     requests = []
 
@@ -57,3 +102,61 @@ def test_referral_code_is_sent_when_ensuring_user(monkeypatch) -> None:
     assert requests[0][2]["json"]["referral_code"] == "A" * 32
     assert requests[1][0:2] == ("GET", "https://example.workers.dev/api/users/42/referrals")
     assert stats == {"ok": True}
+
+
+def test_order_creation_forwards_the_target_channel(monkeypatch) -> None:
+    requests = []
+
+    class Response:
+        status_code = 201
+
+        @staticmethod
+        def json() -> dict:
+            return {"public_id": "#00000000001"}
+
+    def fake_request(method, url, **kwargs):
+        requests.append((method, url, kwargs))
+        return Response()
+
+    monkeypatch.setattr("app.d1_client.httpx.request", fake_request)
+    client = D1Client("https://example.workers.dev", "test-secret")
+
+    result = client.create_order(42, 10, 3, "@example_channel")
+
+    assert result == {"public_id": "#00000000001"}
+    assert requests[0][0:2] == ("POST", "https://example.workers.dev/api/orders")
+    assert requests[0][2]["json"] == {
+        "telegram_id": 42,
+        "subscribers": 10,
+        "per_subscriber_upcoins": 3,
+        "channel_username": "@example_channel",
+    }
+
+
+def test_channel_order_verification_uses_encoded_public_id(monkeypatch) -> None:
+    requests = []
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict:
+            return {"reward_upcoins": 3}
+
+    def fake_request(method, url, **kwargs):
+        requests.append((method, url, kwargs))
+        return Response()
+
+    monkeypatch.setattr("app.d1_client.httpx.request", fake_request)
+    client = D1Client("https://example.workers.dev", "test-secret")
+
+    result = client.verify_order_subscription("#00000000001", 42, "ali", "Ali", None)
+
+    assert result == {"reward_upcoins": 3}
+    assert requests[0][0:2] == ("POST", "https://example.workers.dev/api/orders/00000000001/verify")
+    assert requests[0][2]["json"] == {
+        "telegram_id": 42,
+        "username": "ali",
+        "first_name": "Ali",
+        "last_name": None,
+    }

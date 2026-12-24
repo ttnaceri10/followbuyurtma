@@ -25,6 +25,14 @@ else:
 app = FastAPI(title="Follow Buyurtma")
 app.mount("/miniapp", StaticFiles(directory="miniapp", html=True), name="miniapp")
 
+
+@app.on_event("shutdown")
+async def close_repository() -> None:
+    close = getattr(repository, "close", None)
+    if callable(close):
+        close()
+
+
 bot = None
 dispatcher = None
 if settings.bot_token:

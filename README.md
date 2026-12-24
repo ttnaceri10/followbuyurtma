@@ -58,11 +58,19 @@ Bot `/start` dan keyin tilni bir marta so'raydi va tanlovni D1'da saqlaydi; foyd
 
 Foydalanuvchi botdagi **Do‘st taklif qilish** tugmasi yoki `/referral` orqali shaxsiy havolasini oladi. Taklif qilingan user havola orqali botni boshlasa, uning birinchi buyurtmasi muvaffaqiyatli yaratilganda taklif qiluvchiga 2 UPcoin, yangi userga esa tasodifiy 1–5 UPcoin beriladi. Mukofot va tranzaksiyalar buyurtma bilan bir D1 batch ichida yoziladi; referral har bir user uchun faqat bir marta hisoblanadi, o‘zini taklif qilish mumkin emas. Mini App profilida referral kodi, takliflar soni va bonuslar ko‘rsatiladi.
 
+## Buyurtmalar marketplace'i
+
+Mini App'dagi **Buyurtmalar** sahifasi boshqa foydalanuvchilarning faol kanal buyurtmalarini, rasm va havola bilan ko‘rsatadi. Buyurtma berishda ochiq `@username` yoki `https://t.me/username` manzili, obunachilar soni va har bir obunaga beriladigan UPcoin belgilanadi. Buyurtma @FollowBuyurtmalar kanaliga rasm va **Obuna bo‘lish / Tekshirish** tugmalari bilan chiqariladi. Obunani Worker Telegram orqali tekshiradi; bir foydalanuvchi bitta buyurtmani faqat bir marta bajara oladi va mukofot tasdiqdan keyin beriladi. Buyurtma soni to‘lgach, e’lon o‘chiriladi va buyurtma marketplace’dan yo‘qoladi; egasi tarixda, adminlar esa admin panelida ko‘ra oladi.
+
+Obunani tekshirish uchun bot har bir reklama qilinadigan kanalda administrator bo‘lishi, @FollowBuyurtmalar kanalida esa post o‘chirish huquqiga ega admin bo‘lishi kerak. Bot polling rejimida ishlasa buyurtma yaratish formati: `/order @kanal 100 2`.
+
 ## Tadbirlar, konkurslar va admin rollari
 
 Mini App bosh sahifasida faol tadbir va konkurslar ko'rinadi. Admin Paneldagi **Tadbirlar** va **Konkurslar** bo'limlari alohida boshqariladi. **Obunalar** bo'limida global majburiy yoki ixtiyoriy public `@username` kanal/guruhlar boshqariladi. Majburiy obuna bot amallarini hamda Mini App'da buyurtma yaratish va konkursga qatnashishni cheklaydi; ixtiyoriy obuna faqat tavsiya qilinadi. Botdagi `.env` `REQUIRED_CHANNELS` eski sozlamasi ham qo'llab-quvvatlanadi.
 
-Admin Panelda `dashboard.view` dashboard metrikalari va 30 kunlik user diagrammasini, `users.manage` userlar ro'yxati/qidiruvi, qo'shish, tahrirlash va ban holatini, `coins.manage` UPcoin yuborishni boshqaradi. Dashboard online userlarni so'nggi 5 daqiqadagi faollik bo'yicha hisoblaydi; bot xabarlar faoliyatni D1'ga yozadi. `events.manage`, `contests.manage` va `promocodes.manage` alohida tadbir, konkurs va promokodlarni boshqaradi. Promokod mukofotlari UPcoin, 1-100% chegirma yoki maxsus sovg'a bo'lishi mumkin; hozircha user redeem jarayoni yo'q.
+Admin Panelda `dashboard.view` dashboard metrikalari va 30 kunlik user diagrammasini, `orders.manage` barcha buyurtmalarni, `users.manage` userlar ro'yxati/qidiruvi, qo'shish, tahrirlash va ban holatini, `coins.manage` UPcoin yuborishni, `payments.refund` to'lovlar va UPcoin refundlarni boshqaradi. Dashboard online userlarni so'nggi 5 daqiqadagi faollik bo'yicha hisoblaydi; bot xabarlar faoliyatni D1'ga yozadi. `events.manage`, `contests.manage` va `promocodes.manage` alohida tadbir, konkurs va promokodlarni boshqaradi. Promokod mukofotlari UPcoin, 1-100% chegirma yoki maxsus sovg'a bo'lishi mumkin; hozircha user redeem jarayoni yo'q.
+
+Foydalanuvchilar bo'limi nickname, username, ichki ID, Telegram ID, role, status va balansni jadvalda ko'rsatadi. Tadbirga JPG/PNG/WebP rasmni qurilmadan tanlash, sudrab tashlash yoki fokuslangan uploaderga Ctrl+V bilan joylash mumkin; rasm 256 KB gacha siqiladi. Yangi user til tanlagach, bot majburiy kanallarni va obunani tekshiruvchi inline tugmani ko'rsatadi.
 
 **Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `dashboard.view`, `users.manage`, `coins.manage`, `orders.manage`, `payments.refund`, `events.manage`, `contests.manage`, `promocodes.manage`, `subscriptions.manage`, `roles.manage`.
 

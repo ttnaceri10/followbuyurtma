@@ -26,3 +26,21 @@ class Database:
             }
             if "language" not in columns:
                 connection.execute("ALTER TABLE users ADD COLUMN language TEXT")
+            order_columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(orders)")
+            }
+            for name, column_type in (
+                ("channel_username", "TEXT"),
+                ("channel_title", "TEXT"),
+                ("channel_photo_file_id", "TEXT"),
+                ("channel_message_id", "INTEGER"),
+            ):
+                if name not in order_columns:
+                    connection.execute(
+                        f"ALTER TABLE orders ADD COLUMN {name} {column_type}"
+                    )
+            connection.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_order_subscribers_unique_user
+                ON order_subscribers(order_id, telegram_id)
+                WHERE telegram_id IS NOT NULL
+            """)

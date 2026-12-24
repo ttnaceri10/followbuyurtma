@@ -31,6 +31,7 @@ async def main() -> None:
         await dispatcher.start_polling(bot)
     finally:
         await bot.session.close()
+        repository.close()
 
 
 if __name__ == "__main__":

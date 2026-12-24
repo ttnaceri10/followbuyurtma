@@ -57,7 +57,13 @@ class Repository:
             if cursor.rowcount != 1:
                 raise LookupError("Foydalanuvchi topilmadi")
 
-    def create_order(self, telegram_id: int, subscribers: int, per_coin: int) -> dict:
+    def create_order(
+        self,
+        telegram_id: int,
+        subscribers: int,
+        per_coin: int,
+        channel_username: str | None = None,
+    ) -> dict:
         total = subscribers * per_coin
         public_id = f"#000{secrets.randbelow(90_000_000):08d}"
         with self.database.connect() as connection:
@@ -72,10 +78,10 @@ class Repository:
                 """
                 INSERT INTO orders
                   (public_id, telegram_id, total_subscribers, per_subscriber_upcoins,
-                   total_upcoins, status)
-                VALUES (?, ?, ?, ?, ?, 'pending')
+                   total_upcoins, status, channel_username)
+                VALUES (?, ?, ?, ?, ?, 'pending', ?)
                 """,
-                (public_id, telegram_id, subscribers, per_coin, total),
+                (public_id, telegram_id, subscribers, per_coin, total, channel_username),
             )
             connection.execute(
                 "UPDATE wallets SET balance = balance - ?, updated_at = ? WHERE telegram_id = ?",
@@ -97,7 +103,8 @@ class Repository:
             rows = connection.execute(
                 """
                 SELECT id, public_id, total_subscribers, completed_subscribers,
-                       total_upcoins, status, created_at, completed_at
+                       total_upcoins, status, channel_username, channel_title,
+                       created_at, completed_at
                 FROM orders WHERE telegram_id = ? ORDER BY id DESC
                 """,
                 (telegram_id,),
@@ -139,6 +146,8 @@ class Repository:
                 "remaining_subscribers": max(total - completed, 0),
                 "percentage": round(completed * 100 / total, 2) if total else 0,
                 "status": order["status"],
+                "channel_username": order["channel_username"],
+                "channel_title": order["channel_title"],
             },
             "subscribers": [dict(row) for row in subscribers],
         }
