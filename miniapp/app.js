@@ -69,6 +69,13 @@ let adminPayments = [];
 let adminPaymentTotal = 0;
 let adminPaymentQuery = "";
 let adminPaymentOffset = 0;
+let realtimeSocket = null;
+let realtimeReconnectTimer = null;
+let realtimeHeartbeatTimer = null;
+let realtimeRefreshTimer = null;
+let realtimeReconnectAttempts = 0;
+let realtimeConnecting = false;
+let realtimeStopped = false;
 
 async function api(path, options = {}) {
   initData = readInitData() || initData;
@@ -2146,6 +2153,106 @@ async function loadData() {
   globalSubscriptions = subscriptionsData.channels;
 }
 
+function setRealtimeStatus(online) {
+  const statusDot = document.getElementById("statusDot");
+  statusDot.classList.toggle("online", online);
+  statusDot.classList.toggle("offline", !online);
+  statusDot.setAttribute(
+    "aria-label",
+    online ? "Real-time ulanish faol" : "Real-time ulanish uzilgan; qayta ulanmoqda",
+  );
+}
+
+function scheduleRealtimeReconnect() {
+  if (realtimeStopped || realtimeReconnectTimer !== null) return;
+  const delay = Math.min(1000 * (2 ** realtimeReconnectAttempts), 30_000);
+  realtimeReconnectAttempts = Math.min(realtimeReconnectAttempts + 1, 5);
+  realtimeReconnectTimer = window.setTimeout(() => {
+    realtimeReconnectTimer = null;
+    void connectRealtime();
+  }, delay);
+}
+
+function refreshFromRealtime() {
+  if (realtimeRefreshTimer !== null) return;
+  realtimeRefreshTimer = window.setTimeout(async () => {
+    realtimeRefreshTimer = null;
+    if (activeTab === "create" && page.querySelector("#orderForm")) return;
+    try {
+      await loadData();
+      if (activeTab !== "admin") render();
+    } catch (error) {
+      console.error("Mini App real-time data refresh failed", error);
+    }
+  }, 100);
+}
+
+async function connectRealtime() {
+  if (
+    realtimeStopped ||
+    realtimeConnecting ||
+    !initData ||
+    typeof WebSocket === "undefined" ||
+    realtimeSocket?.readyState === WebSocket.CONNECTING ||
+    realtimeSocket?.readyState === WebSocket.OPEN
+  ) {
+    return;
+  }
+  realtimeConnecting = true;
+  try {
+    const { ticket, telegram_id: telegramId } = await api(
+      "/api/me/realtime-ticket",
+      { method: "POST", body: "{}" },
+    );
+    const socketUrl = new URL("/api/me/realtime", window.location.href);
+    socketUrl.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    socketUrl.searchParams.set("ticket", ticket);
+    socketUrl.searchParams.set("telegram_id", String(telegramId));
+    const socket = new WebSocket(socketUrl);
+    realtimeSocket = socket;
+    socket.addEventListener("open", () => {
+      realtimeReconnectAttempts = 0;
+      setRealtimeStatus(true);
+      realtimeHeartbeatTimer = window.setInterval(() => {
+        if (socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.send('{"type":"ping"}');
+          } catch (error) {
+            console.error("Mini App realtime heartbeat failed", error);
+            socket.close();
+          }
+        }
+      }, 25_000);
+    });
+    socket.addEventListener("message", event => {
+      let message;
+      try {
+        message = JSON.parse(event.data);
+      } catch (error) {
+        console.error("Invalid Mini App realtime message", error);
+        return;
+      }
+      if (message.type === "refresh") refreshFromRealtime();
+    });
+    socket.addEventListener("close", () => {
+      if (realtimeHeartbeatTimer !== null) {
+        window.clearInterval(realtimeHeartbeatTimer);
+        realtimeHeartbeatTimer = null;
+      }
+      if (realtimeSocket === socket) realtimeSocket = null;
+      setRealtimeStatus(false);
+      scheduleRealtimeReconnect();
+    });
+    socket.addEventListener("error", () => socket.close());
+  } catch (error) {
+    console.error("Mini App realtime connection failed", error);
+    setRealtimeStatus(false);
+    scheduleRealtimeReconnect();
+  } finally {
+    realtimeConnecting = false;
+  }
+}
+
 navItems.forEach(item => {
   item.addEventListener("click", () => goTo(item.dataset.tab));
 });
@@ -2156,18 +2263,46 @@ async function start() {
     initData = readInitData();
   }
   if (!initData) {
-    document.getElementById("statusDot").classList.add("offline");
+    setRealtimeStatus(false);
     render();
     return;
   }
   try {
     await loadData();
-    document.getElementById("statusDot").classList.add("online");
+    setRealtimeStatus(false);
+    void connectRealtime();
   } catch (error) {
     loadError = error.message;
-    document.getElementById("statusDot").classList.add("offline");
+    setRealtimeStatus(false);
   }
   render();
 }
+
+document.addEventListener("visibilitychange", () => {
+  if (
+    !realtimeStopped &&
+    document.visibilityState === "visible" &&
+    typeof WebSocket !== "undefined" &&
+    (!realtimeSocket || realtimeSocket.readyState > WebSocket.OPEN)
+  ) {
+    if (realtimeReconnectTimer !== null) {
+      window.clearTimeout(realtimeReconnectTimer);
+      realtimeReconnectTimer = null;
+    }
+    void connectRealtime();
+  }
+});
+
+window.addEventListener("pagehide", () => {
+  realtimeStopped = true;
+  if (realtimeReconnectTimer !== null) window.clearTimeout(realtimeReconnectTimer);
+  if (realtimeHeartbeatTimer !== null) window.clearInterval(realtimeHeartbeatTimer);
+  realtimeSocket?.close();
+});
+
+window.addEventListener("pageshow", () => {
+  realtimeStopped = false;
+  void connectRealtime();
+});
 
 start();

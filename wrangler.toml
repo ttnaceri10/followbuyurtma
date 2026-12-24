@@ -13,3 +13,11 @@ binding = "ASSETS"
 binding = "DB"
 database_name = "follow-buyurtma-db"
 database_id = "276fa439-f219-4062-a0b9-d58103878c9e"
+
+[[durable_objects.bindings]]
+name = "REALTIME"
+class_name = "UserRealtimeHub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserRealtimeHub"]

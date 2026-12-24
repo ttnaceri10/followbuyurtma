@@ -133,6 +133,56 @@ def test_order_creation_forwards_the_target_channel(monkeypatch) -> None:
     }
 
 
+def test_stars_order_payment_uses_dedicated_create_validate_and_complete_routes(monkeypatch) -> None:
+    requests = []
+
+    class Response:
+        status_code = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        def json(self) -> dict:
+            return self.body
+
+    def fake_request(method, url, **kwargs):
+        requests.append((method, url, kwargs))
+        if url.endswith("/api/orders/stars"):
+            return Response({"payload": "stars-order:token", "stars": 20, "upcoins": 20})
+        if url.endswith("/validate"):
+            return Response({"ok": True})
+        return Response({"ok": True, "public_id": "#00000000001"})
+
+    monkeypatch.setattr("app.d1_client.httpx.request", fake_request)
+    client = D1Client("https://example.workers.dev", "test-secret")
+
+    payment = client.create_stars_order_payment(42, 10, 2, "@example_channel")
+    valid = client.validate_stars_order_payment(
+        42,
+        payment["payload"],
+        payment["stars"],
+        "XTR",
+    )
+    completed = client.complete_stars_order_payment(
+        42,
+        payment["payload"],
+        "charge-1",
+        payment["stars"],
+        "XTR",
+    )
+
+    assert payment["stars"] == payment["upcoins"] == 20
+    assert valid is True
+    assert completed["public_id"] == "#00000000001"
+    assert [request[0:2] for request in requests] == [
+        ("POST", "https://example.workers.dev/api/orders/stars"),
+        ("POST", "https://example.workers.dev/api/orders/stars/validate"),
+        ("POST", "https://example.workers.dev/api/orders/stars/complete"),
+    ]
+    assert requests[1][2]["json"]["currency"] == "XTR"
+    assert requests[2][2]["json"]["charge_id"] == "charge-1"
+
+
 def test_channel_order_verification_uses_encoded_public_id(monkeypatch) -> None:
     requests = []
 

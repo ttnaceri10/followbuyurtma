@@ -25,6 +25,23 @@ from .repository import Repository
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
+MAX_SAFE_INTEGER = 9_007_199_254_740_991
+
+
+def _normalize_order_channel(value: str) -> str | None:
+    match = re.fullmatch(
+        r"(?:(?:https?://)?(?:www\.)?t\.me/)?@?([A-Za-z0-9_]{5,32})/?",
+        value.strip(),
+        re.IGNORECASE,
+    )
+    return f"@{match.group(1)}" if match else None
+
+
+def _positive_integer(value: str) -> int | None:
+    if not re.fullmatch(r"[1-9]\d*", value.strip()):
+        return None
+    number = int(value)
+    return number if number <= MAX_SAFE_INTEGER else None
 
 
 async def _repository_call(
@@ -61,12 +78,25 @@ TEXTS = {
         "package_missing": "Paket topilmadi. Qaytadan tanlang.",
         "orders_empty": "Hozircha buyurtmalar yo'q.",
         "balance": "Joriy balans: {amount} UPcoin",
-        "order_usage": "Format: /order @kanal 100 2",
-        "order_help": "Buyurtma: /order @kanal <obunachilar soni> <har bir obunachi uchun UPcoin>",
-        "positive_numbers": "Ikkala qiymat ham musbat butun son bo'lishi kerak.",
+        "order_channel_prompt": "Kanal havolasini yoki @username yuboring:",
+        "order_per_coin_prompt": "Har bir obunachi uchun beriladigan UPcoin miqdorini yuboring:",
+        "order_subscribers_prompt": "Nechta obunachi buyurtma qilmoqchisiz?",
+        "order_payment_prompt": "Buyurtma jami: {total} UPcoin.\nTo'lov usulini tanlang:\n1 — UPcoin\n2 — Telegram Stars (1 UPcoin = 1 Star)",
+        "order_summary": "Kanal: {channel}\nHar bir obunachi: {per_coin} UPcoin\nObunachilar: {subscribers}\nJami: {total} UPcoin",
+        "order_payment_upcoin": "1️⃣ UPcoin",
+        "order_payment_stars": "2️⃣ ⭐ Telegram Stars",
+        "order_channel_invalid": "Ochiq Telegram kanal havolasi yoki @username kiriting.",
+        "order_number_invalid": "Musbat butun son kiriting.",
+        "order_total_invalid": "Umumiy hisob juda katta. Kichikroq son kiriting.",
+        "order_payment_invalid": "1 (UPcoin) yoki 2 (Telegram Stars) ni tanlang.",
+        "order_cancelled": "Buyurtma yaratish bekor qilindi.",
+        "order_invoice_title": "Buyurtma uchun to'lov",
+        "order_invoice_description": "{total} UPcoin buyurtma to'lovi (Telegram Stars)",
+        "order_invoice_sent": "To'lov invoice'i yuborildi: {stars} Stars.",
+        "stars_order_created": "Stars to'lovi tasdiqlandi.\nBuyurtma: {order}\nJami: {amount} UPcoin ({stars} Stars)",
         "insufficient": "UPcoin yetarli emas.",
         "order_failed": "Buyurtmani yaratishda xatolik yuz berdi. Keyinroq qayta urinib ko'ring.",
-        "order_created": "Buyurtma yaratildi: {order}\nJami: {amount} UPcoin",
+        "order_created": "Buyurtma yaratildi: {order}\nJami: {amount} UPcoin\nTo'lov: {method}",
         "order_verify_success": "Obuna tasdiqlandi. Sizga {amount} UPcoin berildi.",
         "order_verify_join_first": "Avval ko‘rsatilgan kanalga obuna bo‘ling.",
         "order_verify_failed": "Obunani tekshirib bo‘lmadi. Keyinroq qayta urinib ko‘ring.",
@@ -94,12 +124,25 @@ TEXTS = {
         "package_missing": "Пакет не найден. Выберите ещё раз.",
         "orders_empty": "Заказов пока нет.",
         "balance": "Текущий баланс: {amount} UPcoin",
-        "order_usage": "Формат: /order @канал 100 2",
-        "order_help": "Заказ: /order @канал <количество подписчиков> <UPcoin на подписчика>",
-        "positive_numbers": "Оба значения должны быть положительными целыми числами.",
+        "order_channel_prompt": "Отправьте ссылку на канал или @username:",
+        "order_per_coin_prompt": "Сколько UPcoin начислять за каждого подписчика?",
+        "order_subscribers_prompt": "Сколько подписчиков заказать?",
+        "order_payment_prompt": "Итого: {total} UPcoin.\nВыберите способ оплаты:\n1 — UPcoin\n2 — Telegram Stars (1 UPcoin = 1 Star)",
+        "order_summary": "Канал: {channel}\nЗа подписчика: {per_coin} UPcoin\nПодписчиков: {subscribers}\nИтого: {total} UPcoin",
+        "order_payment_upcoin": "1️⃣ UPcoin",
+        "order_payment_stars": "2️⃣ ⭐ Telegram Stars",
+        "order_channel_invalid": "Отправьте ссылку на открытый Telegram-канал или @username.",
+        "order_number_invalid": "Введите положительное целое число.",
+        "order_total_invalid": "Общая сумма слишком большая. Введите меньшее число.",
+        "order_payment_invalid": "Выберите 1 (UPcoin) или 2 (Telegram Stars).",
+        "order_cancelled": "Создание заказа отменено.",
+        "order_invoice_title": "Оплата заказа",
+        "order_invoice_description": "Оплата заказа на {total} UPcoin (Telegram Stars)",
+        "order_invoice_sent": "Счёт отправлен: {stars} Stars.",
+        "stars_order_created": "Оплата Stars подтверждена.\nЗаказ: {order}\nИтого: {amount} UPcoin ({stars} Stars)",
         "insufficient": "Недостаточно UPcoin.",
         "order_failed": "Не удалось создать заказ. Попробуйте позже.",
-        "order_created": "Заказ создан: {order}\nВсего: {amount} UPcoin",
+        "order_created": "Заказ создан: {order}\nВсего: {amount} UPcoin\nОплата: {method}",
         "order_verify_success": "Подписка подтверждена. Вам начислено {amount} UPcoin.",
         "order_verify_join_first": "Сначала подпишитесь на указанный канал.",
         "order_verify_failed": "Не удалось проверить подписку. Попробуйте позже.",
@@ -127,12 +170,25 @@ TEXTS = {
         "package_missing": "Package not found. Please choose again.",
         "orders_empty": "You have no orders yet.",
         "balance": "Current balance: {amount} UPcoin",
-        "order_usage": "Format: /order @channel 100 2",
-        "order_help": "Order: /order @channel <subscriber count> <UPcoin per subscriber>",
-        "positive_numbers": "Both values must be positive integers.",
+        "order_channel_prompt": "Send the channel link or @username:",
+        "order_per_coin_prompt": "How many UPcoin should each subscriber receive?",
+        "order_subscribers_prompt": "How many subscribers do you want to order?",
+        "order_payment_prompt": "Order total: {total} UPcoin.\nChoose a payment method:\n1 — UPcoin\n2 — Telegram Stars (1 UPcoin = 1 Star)",
+        "order_summary": "Channel: {channel}\nPer subscriber: {per_coin} UPcoin\nSubscribers: {subscribers}\nTotal: {total} UPcoin",
+        "order_payment_upcoin": "1️⃣ UPcoin",
+        "order_payment_stars": "2️⃣ ⭐ Telegram Stars",
+        "order_channel_invalid": "Send a public Telegram channel link or @username.",
+        "order_number_invalid": "Enter a positive integer.",
+        "order_total_invalid": "The total is too large. Enter a smaller number.",
+        "order_payment_invalid": "Choose 1 (UPcoin) or 2 (Telegram Stars).",
+        "order_cancelled": "Order creation cancelled.",
+        "order_invoice_title": "Order payment",
+        "order_invoice_description": "Payment for an order of {total} UPcoin (Telegram Stars)",
+        "order_invoice_sent": "Payment invoice sent: {stars} Stars.",
+        "stars_order_created": "Stars payment confirmed.\nOrder: {order}\nTotal: {amount} UPcoin ({stars} Stars)",
         "insufficient": "Not enough UPcoin.",
         "order_failed": "The order could not be created. Please try again later.",
-        "order_created": "Order created: {order}\nTotal: {amount} UPcoin",
+        "order_created": "Order created: {order}\nTotal: {amount} UPcoin\nPayment: {method}",
         "order_verify_success": "Subscription verified. You received {amount} UPcoin.",
         "order_verify_join_first": "Subscribe to the channel first.",
         "order_verify_failed": "The subscription could not be verified. Please try again later.",
@@ -145,9 +201,9 @@ TEXTS = {
 
 MENU_LABELS = {
     "new_order": {
-        "uz": "🛒 Yangi buyurtma",
-        "rus": "🛒 Новый заказ",
-        "eng": "🛒 New order",
+        "uz": "OPEN",
+        "rus": "OPEN",
+        "eng": "OPEN",
     },
     "buy_coin": {
         "uz": "💎 UPcoin olish",
@@ -184,6 +240,12 @@ MENU_LABELS = {
         "rus": "⬅️ Отмена",
         "eng": "⬅️ Cancel",
     },
+}
+NEW_ORDER_LABELS = set(MENU_LABELS["new_order"].values()) | {
+    "Buyurtma",
+    "🛒 Yangi buyurtma",
+    "🛒 Новый заказ",
+    "🛒 New order",
 }
 
 
@@ -352,6 +414,16 @@ def build_bot(settings: Settings, repository: Repository):
         ]
         rows.append([KeyboardButton(text=MENU_LABELS["cancel"][lang])])
         return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
+
+    def order_flow_keyboard(lang: str, payment_methods: bool = False) -> ReplyKeyboardMarkup:
+        rows = []
+        if payment_methods:
+            rows.append([
+                KeyboardButton(text=TEXTS[lang]["order_payment_upcoin"]),
+                KeyboardButton(text=TEXTS[lang]["order_payment_stars"]),
+            ])
+        rows.append([KeyboardButton(text=MENU_LABELS["cancel"][lang])])
+        return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True)
 
     async def membership_status(
         user_id: int,
@@ -524,12 +596,49 @@ def build_bot(settings: Settings, repository: Repository):
                     error_message=localized(activity.get("language", "uz"), "banned"),
                 )
                 return
+        if query.invoice_payload.startswith("stars-order:"):
+            validate_payment = getattr(repository, "validate_stars_order_payment", None)
+            try:
+                valid = callable(validate_payment) and await _repository_call(
+                    validate_payment,
+                    user.id,
+                    query.invoice_payload,
+                    query.total_amount,
+                    query.currency,
+                )
+            except (ValueError, httpx.HTTPError):
+                logger.exception("Could not validate Stars order payment for user %s", user.id)
+                valid = False
+            if not valid:
+                await query.answer(
+                    ok=False,
+                    error_message=localized(await user_language(user.id), "order_failed"),
+                )
+                return
         await query.answer(ok=True)
 
     @router.message(F.successful_payment)
     async def successful_payment(message: Message) -> None:
         payment = message.successful_payment
         if not payment or not message.from_user:
+            return
+        if payment.invoice_payload.startswith("stars-order:"):
+            result = await _repository_call(
+                repository.complete_stars_order_payment,
+                message.from_user.id,
+                payment.invoice_payload,
+                payment.telegram_payment_charge_id,
+                payment.total_amount,
+                payment.currency,
+            )
+            lang = await user_language(message.from_user.id)
+            await message.answer(localized(
+                lang,
+                "stars_order_created",
+                order=result["public_id"],
+                amount=result["total_upcoins"],
+                stars=result["stars"],
+            ))
             return
         credited = await _repository_call(
             repository.complete_payment,
@@ -653,7 +762,16 @@ def build_bot(settings: Settings, repository: Repository):
 
     @router.message(F.text.in_(set(MENU_LABELS["cancel"].values())))
     async def cancel_keyboard(message: Message) -> None:
-        lang = await user_language(message.from_user.id)
+        user = message.from_user
+        if not user:
+            return
+        lang = await user_language(user.id)
+        try:
+            await _repository_call(repository.clear_order_draft, user.id)
+        except (ValueError, httpx.HTTPError):
+            logger.exception("Could not clear order draft for user %s", user.id)
+            await message.answer(localized(lang, "generic_error"))
+            return
         await message.answer(localized(lang, "welcome"), reply_markup=main_menu(lang))
 
     @router.message(F.text.in_(set(MENU_LABELS["balance"].values())))
@@ -687,55 +805,217 @@ def build_bot(settings: Settings, repository: Repository):
         ]
         await message.answer("\n".join(lines))
 
-    @router.message(F.text.in_(set(MENU_LABELS["new_order"].values())))
+    @router.message(F.text.in_(NEW_ORDER_LABELS))
     async def new_order(message: Message) -> None:
-        lang = await user_language(message.from_user.id)
-        await message.answer(
-            localized(lang, "order_help"),
-            reply_markup=main_menu(lang),
-        )
-
-    @router.message(Command("order"))
-    async def create_order(message: Message, command: CommandObject) -> None:
         user = message.from_user
         if not user:
             return
         lang = await user_language(user.id)
         if not await has_access(message, user.id, lang):
             return
-        parts = (command.args or "").split()
-        if len(parts) != 3:
-            await message.answer(localized(lang, "order_usage"))
+        try:
+            await _repository_call(
+                repository.save_order_draft,
+                user.id,
+                "channel",
+            )
+        except (ValueError, httpx.HTTPError):
+            logger.exception("Could not start order flow for user %s", user.id)
+            await message.answer(localized(lang, "generic_error"))
+            return
+        await message.answer(
+            localized(lang, "order_channel_prompt"),
+            reply_markup=order_flow_keyboard(lang),
+        )
+
+    @router.message(F.text)
+    async def order_flow_input(message: Message) -> None:
+        user = message.from_user
+        if not user or not message.text:
             return
         try:
-            channel_username = parts[0]
-            subscribers, per_coin = map(int, parts[1:])
-        except ValueError:
-            await message.answer(localized(lang, "positive_numbers"))
+            draft = await _repository_call(repository.get_order_draft, user.id)
+        except (ValueError, httpx.HTTPError):
+            logger.exception("Could not retrieve order draft for user %s", user.id)
+            await message.answer(
+                localized(await user_language(user.id), "generic_error")
+            )
             return
-        if subscribers < 1 or per_coin < 1:
-            await message.answer(localized(lang, "positive_numbers"))
+        if not draft:
             return
+
+        lang = await user_language(user.id)
+        value = message.text.strip()
+        step = draft["step"]
+        channel = draft.get("channel_username")
+        per_coin = draft.get("per_subscriber_upcoins")
+        subscribers = draft.get("subscribers")
+
+        if step == "channel":
+            channel = _normalize_order_channel(value)
+            if not channel:
+                await message.answer(
+                    localized(lang, "order_channel_invalid"),
+                    reply_markup=order_flow_keyboard(lang),
+                )
+                return
+            next_step = "per_coin"
+            prompt_key = "order_per_coin_prompt"
+        elif step == "per_coin":
+            per_coin = _positive_integer(value)
+            if per_coin is None:
+                await message.answer(
+                    localized(lang, "order_number_invalid"),
+                    reply_markup=order_flow_keyboard(lang),
+                )
+                return
+            next_step = "subscribers"
+            prompt_key = "order_subscribers_prompt"
+        elif step == "subscribers":
+            subscribers = _positive_integer(value)
+            if subscribers is None:
+                await message.answer(
+                    localized(lang, "order_number_invalid"),
+                    reply_markup=order_flow_keyboard(lang),
+                )
+                return
+            if per_coin is None or subscribers * per_coin > MAX_SAFE_INTEGER:
+                await message.answer(
+                    localized(lang, "order_total_invalid"),
+                    reply_markup=order_flow_keyboard(lang),
+                )
+                return
+            total = subscribers * per_coin
+            try:
+                await _repository_call(
+                    repository.save_order_draft,
+                    user.id,
+                    "payment",
+                    channel,
+                    per_coin,
+                    subscribers,
+                )
+            except (ValueError, httpx.HTTPError):
+                logger.exception("Could not save order totals for user %s", user.id)
+                await message.answer(localized(lang, "generic_error"))
+                return
+            await message.answer(
+                localized(
+                    lang,
+                    "order_summary",
+                    channel=channel,
+                    per_coin=per_coin,
+                    subscribers=subscribers,
+                    total=total,
+                )
+                + "\n\n"
+                + localized(lang, "order_payment_prompt", total=total),
+                reply_markup=order_flow_keyboard(lang, payment_methods=True),
+            )
+            return
+
+        if step != "payment":
+            logger.error("Unknown order draft step %r for user %s", step, user.id)
+            await _repository_call(repository.clear_order_draft, user.id)
+            await message.answer(localized(lang, "order_failed"))
+            return
+
+        is_upcoin = value in {"1", TEXTS[lang]["order_payment_upcoin"]}
+        is_stars = value in {"2", TEXTS[lang]["order_payment_stars"]}
+        if not is_upcoin and not is_stars:
+            await message.answer(
+                localized(lang, "order_payment_invalid"),
+                reply_markup=order_flow_keyboard(lang, payment_methods=True),
+            )
+            return
+        if not channel or not per_coin or not subscribers:
+            logger.error("Order draft for user %s is incomplete at payment step", user.id)
+            await _repository_call(repository.clear_order_draft, user.id)
+            await message.answer(localized(lang, "order_failed"))
+            return
+
         try:
+            if is_stars:
+                payment = await _repository_call(
+                    repository.create_stars_order_payment,
+                    user.id,
+                    subscribers,
+                    per_coin,
+                    channel,
+                )
+                await _repository_call(repository.clear_order_draft, user.id)
+                try:
+                    await bot.send_invoice(
+                        chat_id=user.id,
+                        title=localized(lang, "order_invoice_title"),
+                        description=localized(
+                            lang,
+                            "order_invoice_description",
+                            total=payment["upcoins"],
+                        ),
+                        payload=payment["payload"],
+                        currency="XTR",
+                        prices=[{
+                            "label": localized(lang, "order_invoice_title"),
+                            "amount": payment["stars"],
+                        }],
+                    )
+                except TelegramAPIError:
+                    try:
+                        await _repository_call(
+                            repository.save_order_draft,
+                            user.id,
+                            "payment",
+                            channel,
+                            per_coin,
+                            subscribers,
+                        )
+                    except (ValueError, httpx.HTTPError):
+                        logger.exception(
+                            "Could not restore Stars order draft for user %s",
+                            user.id,
+                        )
+                    raise
+                await message.answer(
+                    localized(lang, "order_invoice_sent", stars=payment["stars"]),
+                    reply_markup=main_menu(lang),
+                )
+                return
+
             result = await _repository_call(
                 repository.create_order,
                 user.id,
                 subscribers,
                 per_coin,
-                channel_username=channel_username,
+                channel_username=channel,
             )
         except ValueError as exc:
-            if str(exc) == "UPcoin yetarli emas":
-                await message.answer(localized(lang, "insufficient"))
+            if "UPcoin yetarli emas" in str(exc):
+                await message.answer(
+                    localized(lang, "insufficient"),
+                    reply_markup=order_flow_keyboard(lang, payment_methods=True),
+                )
             else:
-                logger.exception("Order creation failed for Telegram user %s", user.id)
-                await message.answer(localized(lang, "order_failed"))
+                logger.warning("Order payment failed for user %s: %s", user.id, exc)
+                await message.answer(
+                    str(exc) or localized(lang, "order_failed"),
+                    reply_markup=order_flow_keyboard(lang, payment_methods=True),
+                )
             return
+        except (TelegramAPIError, httpx.HTTPError):
+            logger.exception("Could not process order payment for user %s", user.id)
+            await message.answer(
+                localized(lang, "order_failed"),
+                reply_markup=order_flow_keyboard(lang, payment_methods=True),
+            )
+            return
+
         response = localized(
             lang,
             "order_created",
             order=result["public_id"],
             amount=result["total_upcoins"],
+            method="UPcoin",
         )
         referral_rewards = result.get("referral_rewards")
         if referral_rewards:
@@ -744,7 +1024,7 @@ def build_bot(settings: Settings, repository: Repository):
                 "referral_order_bonus",
                 amount=referral_rewards["invitee_upcoins"],
             )
-        await message.answer(response)
+        await message.answer(response, reply_markup=main_menu(lang))
 
     @router.callback_query(F.data.startswith("verify_order:"))
     async def verify_order_subscription(callback: CallbackQuery) -> None:

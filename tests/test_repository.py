@@ -15,6 +15,91 @@ def test_order_charge_is_atomic(tmp_path) -> None:
     assert repository.get_balance(42) == 0
 
 
+def test_order_draft_is_persisted_and_cleared_after_a_paid_order(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'order-draft.db'}")
+    database.migrate()
+    repository = Repository(database)
+    repository.ensure_user(42, "ali", "Ali")
+    repository.save_order_draft(
+        42,
+        "payment",
+        "@example_channel",
+        per_subscriber_upcoins=2,
+        subscribers=10,
+    )
+
+    draft = repository.get_order_draft(42)
+    assert draft is not None
+    assert (draft["step"], draft["channel_username"]) == (
+        "payment",
+        "@example_channel",
+    )
+    assert (draft["per_subscriber_upcoins"], draft["subscribers"]) == (2, 10)
+
+    with database.connect() as connection:
+        connection.execute("UPDATE wallets SET balance = 20 WHERE telegram_id = 42")
+    repository.create_order(42, 10, 2, "@example_channel")
+    assert repository.get_order_draft(42) is None
+
+
+def test_stars_order_payment_creates_order_once_at_one_to_one_rate(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'stars-order.db'}")
+    database.migrate()
+    repository = Repository(database)
+    repository.ensure_user(42, "ali", "Ali")
+    repository.save_order_draft(42, "payment", "@example_channel", 2, 10)
+
+    payment = repository.create_stars_order_payment(
+        42,
+        10,
+        2,
+        "@example_channel",
+    )
+
+    assert payment["stars"] == payment["upcoins"] == 20
+    assert repository.get_order_draft(42)["step"] == "payment"
+    repository.clear_order_draft(42)
+    assert repository.validate_stars_order_payment(
+        42,
+        payment["payload"],
+        20,
+        "XTR",
+    )
+    assert not repository.validate_stars_order_payment(
+        42,
+        payment["payload"],
+        21,
+        "XTR",
+    )
+    assert not repository.validate_stars_order_payment(
+        42,
+        payment["payload"],
+        20,
+        "USD",
+    )
+
+    result = repository.complete_stars_order_payment(
+        42,
+        payment["payload"],
+        "stars-charge-1",
+        20,
+        "XTR",
+    )
+    duplicate = repository.complete_stars_order_payment(
+        42,
+        payment["payload"],
+        "stars-charge-1",
+        20,
+        "XTR",
+    )
+
+    assert result["public_id"] == duplicate["public_id"]
+    assert repository.get_balance(42) == 0
+    order = repository.list_orders(42)[0]
+    assert order["channel_username"] == "@example_channel"
+    assert order["total_upcoins"] == 20
+
+
 def test_user_language_is_persisted(tmp_path) -> None:
     database = Database(f"sqlite:///{tmp_path / 'language.db'}")
     database.migrate()

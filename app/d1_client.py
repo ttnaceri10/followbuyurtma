@@ -108,6 +108,95 @@ class D1Client:
             },
         )
 
+    def get_order_draft(self, telegram_id: int) -> dict | None:
+        result = self._request(
+            "GET",
+            f"/api/users/{telegram_id}/order-draft",
+        )
+        return result.get("draft")
+
+    def save_order_draft(
+        self,
+        telegram_id: int,
+        step: str,
+        channel_username: str | None = None,
+        per_subscriber_upcoins: int | None = None,
+        subscribers: int | None = None,
+    ) -> None:
+        self._request(
+            "PUT",
+            f"/api/users/{telegram_id}/order-draft",
+            json={
+                "step": step,
+                "channel_username": channel_username,
+                "per_subscriber_upcoins": per_subscriber_upcoins,
+                "subscribers": subscribers,
+            },
+        )
+
+    def clear_order_draft(self, telegram_id: int) -> None:
+        self._request("DELETE", f"/api/users/{telegram_id}/order-draft")
+
+    def create_stars_order_payment(
+        self,
+        telegram_id: int,
+        subscribers: int,
+        per_coin: int,
+        channel_username: str,
+    ) -> dict:
+        return self._request(
+            "POST",
+            "/api/orders/stars",
+            json={
+                "telegram_id": telegram_id,
+                "subscribers": subscribers,
+                "per_subscriber_upcoins": per_coin,
+                "channel_username": channel_username,
+            },
+        )
+
+    def validate_stars_order_payment(
+        self,
+        telegram_id: int,
+        payload: str,
+        stars: int,
+        currency: str,
+    ) -> bool:
+        try:
+            result = self._request(
+                "POST",
+                "/api/orders/stars/validate",
+                json={
+                    "telegram_id": telegram_id,
+                    "payload": payload,
+                    "stars": stars,
+                    "currency": currency,
+                },
+            )
+            return result.get("ok") is True
+        except ValueError:
+            return False
+
+    def complete_stars_order_payment(
+        self,
+        telegram_id: int,
+        payload: str,
+        charge_id: str,
+        stars: int,
+        currency: str,
+    ) -> dict:
+        return self._request(
+            "POST",
+            "/api/orders/stars/complete",
+            json={
+                "telegram_id": telegram_id,
+                "payload": payload,
+                "charge_id": charge_id,
+                "stars": stars,
+                "currency": currency,
+            },
+        )
+
     def verify_order_subscription(
         self,
         public_id: str,

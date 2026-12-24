@@ -44,3 +44,11 @@ class Database:
                 ON order_subscribers(order_id, telegram_id)
                 WHERE telegram_id IS NOT NULL
             """)
+            order_flow_migration = (
+                Path(__file__).resolve().parent.parent
+                / "migrations"
+                / "0010_order_flow_and_stars.sql"
+            )
+            connection.executescript(
+                order_flow_migration.read_text(encoding="utf-8")
+            )

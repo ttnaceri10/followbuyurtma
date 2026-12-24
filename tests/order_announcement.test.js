@@ -17,11 +17,23 @@ const order = {
   public_id: "#FB123",
 };
 
-test("order announcement sends a chat photo by Telegram file ID", async () => {
+test("order announcement uploads the channel photo file to Telegram", async () => {
   const originalFetch = globalThis.fetch;
   const requests = [];
   globalThis.fetch = async (url, options) => {
-    requests.push({ url: url.toString(), payload: JSON.parse(options.body) });
+    const urlString = url.toString();
+    requests.push({ url: urlString, options });
+    if (urlString.endsWith("/getFile")) {
+      return jsonResponse({
+        ok: true,
+        result: { file_path: "photos/channel.jpg" },
+      });
+    }
+    if (urlString.includes("/file/bottest-token/")) {
+      return new Response(new Uint8Array([1, 2, 3]), {
+        headers: { "Content-Type": "image/jpeg" },
+      });
+    }
     return jsonResponse({ ok: true, result: { message_id: 42 } });
   };
 
@@ -32,12 +44,32 @@ test("order announcement sends a chat photo by Telegram file ID", async () => {
     );
 
     assert.equal(messageId, 42);
-    assert.equal(requests.length, 1);
+    assert.equal(requests.length, 3);
     assert.equal(
       requests[0].url,
+      "https://api.telegram.org/bottest-token/getFile",
+    );
+    assert.deepEqual(JSON.parse(requests[0].options.body), {
+      file_id: "chat-photo-file-id",
+    });
+    assert.equal(
+      requests[2].url,
       "https://api.telegram.org/bottest-token/sendPhoto",
     );
-    assert.equal(requests[0].payload.photo, "chat-photo-file-id");
+    const form = requests[2].options.body;
+    const photo = form.get("photo");
+    assert.equal(photo.name, "channel.jpg");
+    assert.equal(photo.type, "image/jpeg");
+    assert.deepEqual(
+      [...new Uint8Array(await photo.arrayBuffer())],
+      [1, 2, 3],
+    );
+    assert.equal(form.get("caption").includes("@channel_name"), true);
+    assert.equal(
+      JSON.parse(form.get("reply_markup")).inline_keyboard[0][1].callback_data,
+      "verify_order:FB123",
+    );
+    assert.equal("headers" in requests[2].options, false);
   } finally {
     globalThis.fetch = originalFetch;
   }
