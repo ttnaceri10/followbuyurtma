@@ -343,32 +343,19 @@ async function inspectAdvertiserChannel(env, channelUsername) {
   }
 }
 
-async function telegramPhotoUrl(env, fileId) {
-  const file = await telegramApi(env, "getFile", { file_id: fileId });
-  if (!file?.file_path) {
-    throw new Error("Telegram kanal rasmi fayl manzili topilmadi");
-  }
-  const filePath = file.file_path.split("/").map(encodeURIComponent).join("/");
-  return `https://api.telegram.org/file/bot${env.BOT_TOKEN}/${filePath}`;
-}
-
-export async function publishOrderMessage(request, env, order) {
+export async function publishOrderMessage(env, order) {
   const channel = env.ORDER_CHANNEL_USERNAME || "@FollowBuyurtmalar";
-  const image = order.channel_photo_file_id
-    ? await telegramPhotoUrl(env, order.channel_photo_file_id)
-    : new URL("/miniapp/order-placeholder.svg", request.url).toString();
-  const message = await telegramApi(env, "sendPhoto", {
+  const text = [
+    `📣 ${order.channel_title}`,
+    order.channel_username,
+    "",
+    `👥 Jami buyurtma: ${order.total_subscribers} ta obuna`,
+    `💰 Har bir obuna uchun: ${order.per_subscriber_upcoins} UPcoin`,
+    "",
+    "Kanalga obuna bo'ling, so'ng tekshirish tugmasini bosing.",
+  ].join("\n");
+  const payload = {
     chat_id: channel,
-    photo: image,
-    caption: [
-      `📣 ${order.channel_title}`,
-      order.channel_username,
-      "",
-      `👥 Jami buyurtma: ${order.total_subscribers} ta obuna`,
-      `💰 Har bir obuna uchun: ${order.per_subscriber_upcoins} UPcoin`,
-      "",
-      "Kanalga obuna bo'ling, so'ng tekshirish tugmasini bosing.",
-    ].join("\n"),
     reply_markup: {
       inline_keyboard: [[
         {
@@ -381,7 +368,15 @@ export async function publishOrderMessage(request, env, order) {
         },
       ]],
     },
-  });
+    ...(order.channel_photo_file_id
+      ? { photo: order.channel_photo_file_id, caption: text }
+      : { text }),
+  };
+  const message = await telegramApi(
+    env,
+    order.channel_photo_file_id ? "sendPhoto" : "sendMessage",
+    payload,
+  );
   return message.message_id;
 }
 
@@ -702,7 +697,7 @@ async function createMarketplaceOrder(db, env, request, user, body) {
     per_subscriber_upcoins: perCoin,
     channel_photo_file_id: channel.photoFileId,
   };
-  const messageId = await publishOrderMessage(request, env, order);
+  const messageId = await publishOrderMessage(env, order);
   try {
     const results = await db.batch([
       db.prepare(`
