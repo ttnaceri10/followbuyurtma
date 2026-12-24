@@ -1,9 +1,22 @@
-const tg = window.Telegram?.WebApp;
+let tg = window.Telegram?.WebApp;
 tg?.ready();
 tg?.expand();
 
-const launchParams = new URLSearchParams(window.location.hash.slice(1));
-const initData = tg?.initData || launchParams.get("tgWebAppData") || "";
+function readInitData() {
+  tg = window.Telegram?.WebApp || tg;
+  if (typeof tg?.initData === "string" && tg.initData) return tg.initData;
+  const launchParams = [
+    new URLSearchParams(window.location.search),
+    new URLSearchParams(window.location.hash.slice(1)),
+  ];
+  for (const params of launchParams) {
+    const value = params.get("tgWebAppData");
+    if (value) return value;
+  }
+  return "";
+}
+
+let initData = readInitData();
 const page = document.getElementById("page");
 const pageTitle = document.getElementById("pageTitle");
 const navItems = [...document.querySelectorAll(".nav-item[data-tab]")];
@@ -40,6 +53,7 @@ let adminSubscriptions = null;
 let adminRoles = null;
 
 async function api(path, options = {}) {
+  initData = readInitData() || initData;
   const response = await fetch(path, {
     ...options,
     headers: {
@@ -932,6 +946,10 @@ navItems.forEach(item => {
 });
 
 async function start() {
+  for (let attempt = 0; attempt < 10 && !initData; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 50));
+    initData = readInitData();
+  }
   if (!initData) {
     document.getElementById("statusDot").classList.add("offline");
     render();
