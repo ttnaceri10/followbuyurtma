@@ -1,15 +1,143 @@
+import logging
+import re
+
 from aiogram import Bot, Dispatcher, F, Router
-from aiogram.filters import CommandStart
+from aiogram.exceptions import TelegramAPIError
+from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
+    KeyboardButton,
     Message,
     PreCheckoutQuery,
+    ReplyKeyboardMarkup,
+    WebAppInfo,
 )
-from aiogram.types import SuccessfulPayment
 
 from .config import Settings
 from .repository import Repository
+
+
+logger = logging.getLogger(__name__)
+
+LANGUAGE_LABELS = {
+    "🇺🇿 O'zbekcha": "uz",
+    "🇷🇺 Русский": "rus",
+    "🇬🇧 English": "eng",
+}
+
+TEXTS = {
+    "uz": {
+        "choose_language": "Assalomu alaykum! Bot tilini tanlang:",
+        "language_saved": "Til saqlandi.",
+        "language_changed": "Til o'zgartirildi.",
+        "invalid_language": "Til kodi noto'g'ri. uz, rus yoki eng dan foydalaning.",
+        "language_usage": "Tilni o'zgartirish: /lang uz, /lang rus yoki /lang eng",
+        "welcome": "Follow Buyurtma xizmatiga xush kelibsiz.",
+        "join_required": "Davom etish uchun quyidagi kanal/guruhlarga obuna bo'ling:\n{channels}\n\nObuna bo'lgach, «A'zolikni tekshirish» tugmasini bosing.",
+        "not_subscribed": "Hali barcha kanal/guruhlarga obuna bo'lmagansiz.",
+        "check_failed": "Obunani tekshirib bo'lmadi. Bot kanal/guruhga qo'shilganini tekshiring va qayta urinib ko'ring.",
+        "packages": "UPcoin paketini tanlang:",
+        "package_missing": "Paket topilmadi. Qaytadan tanlang.",
+        "orders_empty": "Hozircha buyurtmalar yo'q.",
+        "balance": "Joriy balans: {amount} UPcoin",
+        "order_usage": "Format: /order 100 2",
+        "order_help": "Format: /order <obunachilar soni> <har bir obunachi uchun UPcoin>",
+        "positive_numbers": "Ikkala qiymat ham musbat butun son bo'lishi kerak.",
+        "insufficient": "UPcoin yetarli emas.",
+        "order_created": "Buyurtma yaratildi: {order}\nJami: {amount} UPcoin",
+        "payment_ok": "To'lov tasdiqlandi. UPcoin balansingizga qo'shildi.",
+        "payment_duplicate": "To'lov qayta ishlangan yoki topilmadi.",
+        "generic_error": "So'rovni bajarib bo'lmadi. Birozdan so'ng qayta urinib ko'ring.",
+    },
+    "rus": {
+        "choose_language": "Здравствуйте! Выберите язык бота:",
+        "language_saved": "Язык сохранён.",
+        "language_changed": "Язык изменён.",
+        "invalid_language": "Неверный код языка. Используйте uz, rus или eng.",
+        "language_usage": "Сменить язык: /lang uz, /lang rus или /lang eng",
+        "welcome": "Добро пожаловать в Follow Buyurtma.",
+        "join_required": "Чтобы продолжить, подпишитесь на каналы/группы:\n{channels}\n\nПосле подписки нажмите «Проверить подписку».",
+        "not_subscribed": "Вы ещё не подписались на все каналы/группы.",
+        "check_failed": "Не удалось проверить подписку. Убедитесь, что бот добавлен в канал/группу, и повторите попытку.",
+        "packages": "Выберите пакет UPcoin:",
+        "package_missing": "Пакет не найден. Выберите ещё раз.",
+        "orders_empty": "Заказов пока нет.",
+        "balance": "Текущий баланс: {amount} UPcoin",
+        "order_usage": "Формат: /order 100 2",
+        "order_help": "Формат: /order <количество подписчиков> <UPcoin на подписчика>",
+        "positive_numbers": "Оба значения должны быть положительными целыми числами.",
+        "insufficient": "Недостаточно UPcoin.",
+        "order_created": "Заказ создан: {order}\nВсего: {amount} UPcoin",
+        "payment_ok": "Оплата подтверждена. UPcoin зачислены на ваш баланс.",
+        "payment_duplicate": "Платёж уже обработан или не найден.",
+        "generic_error": "Не удалось выполнить запрос. Попробуйте позже.",
+    },
+    "eng": {
+        "choose_language": "Welcome! Choose the bot language:",
+        "language_saved": "Language saved.",
+        "language_changed": "Language changed.",
+        "invalid_language": "Invalid language code. Use uz, rus, or eng.",
+        "language_usage": "Change language: /lang uz, /lang rus, or /lang eng",
+        "welcome": "Welcome to Follow Buyurtma.",
+        "join_required": "Subscribe to these channels/groups to continue:\n{channels}\n\nThen press “Check subscription”.",
+        "not_subscribed": "You have not subscribed to all required channels/groups yet.",
+        "check_failed": "Could not verify subscription. Ensure the bot is added to the channel/group and try again.",
+        "packages": "Choose an UPcoin package:",
+        "package_missing": "Package not found. Please choose again.",
+        "orders_empty": "You have no orders yet.",
+        "balance": "Current balance: {amount} UPcoin",
+        "order_usage": "Format: /order 100 2",
+        "order_help": "Format: /order <subscriber count> <UPcoin per subscriber>",
+        "positive_numbers": "Both values must be positive integers.",
+        "insufficient": "Not enough UPcoin.",
+        "order_created": "Order created: {order}\nTotal: {amount} UPcoin",
+        "payment_ok": "Payment confirmed. UPcoin have been added to your balance.",
+        "payment_duplicate": "This payment was already processed or was not found.",
+        "generic_error": "The request could not be completed. Please try again later.",
+    },
+}
+
+MENU_LABELS = {
+    "new_order": {
+        "uz": "🛒 Yangi buyurtma",
+        "rus": "🛒 Новый заказ",
+        "eng": "🛒 New order",
+    },
+    "buy_coin": {
+        "uz": "💎 UPcoin olish",
+        "rus": "💎 Купить UPcoin",
+        "eng": "💎 Buy UPcoin",
+    },
+    "my_orders": {
+        "uz": "📦 Buyurtmalarim",
+        "rus": "📦 Мои заказы",
+        "eng": "📦 My orders",
+    },
+    "balance": {
+        "uz": "💰 Balans",
+        "rus": "💰 Баланс",
+        "eng": "💰 Balance",
+    },
+    "mini_app": {
+        "uz": "📊 Mini App",
+        "rus": "📊 Mini App",
+        "eng": "📊 Mini App",
+    },
+    "change_language": {
+        "uz": "🌐 Tilni o'zgartirish",
+        "rus": "🌐 Сменить язык",
+        "eng": "🌐 Change language",
+    },
+    "check_membership": {
+        "uz": "🔄 A'zolikni tekshirish",
+        "rus": "🔄 Проверить подписку",
+        "eng": "🔄 Check subscription",
+    },
+    "cancel": {
+        "uz": "⬅️ Bekor qilish",
+        "rus": "⬅️ Отмена",
+        "eng": "⬅️ Cancel",
+    },
+}
 
 
 def build_bot(settings: Settings, repository: Repository):
@@ -17,14 +145,99 @@ def build_bot(settings: Settings, repository: Repository):
     dispatcher = Dispatcher()
     router = Router()
 
-    def main_menu() -> InlineKeyboardMarkup:
-        return InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="Yangi buyurtma", callback_data="new_order")],
-            [InlineKeyboardButton(text="UPcoin olish", callback_data="buy_coin")],
-            [InlineKeyboardButton(text="Buyurtmalarim", callback_data="my_orders")],
-            [InlineKeyboardButton(text="Balans", callback_data="balance")],
-            [InlineKeyboardButton(text="Mini App", web_app={"url": settings.mini_app_url})],
-        ])
+    def localized(lang: str, key: str, **values: object) -> str:
+        return TEXTS.get(lang, TEXTS["uz"])[key].format(**values)
+
+    def language_keyboard() -> ReplyKeyboardMarkup:
+        return ReplyKeyboardMarkup(
+            keyboard=[
+                [KeyboardButton(text=label)]
+                for label in LANGUAGE_LABELS
+            ],
+            resize_keyboard=True,
+            one_time_keyboard=True,
+            is_persistent=True,
+        )
+
+    def main_menu(lang: str) -> ReplyKeyboardMarkup:
+        rows = [
+            [
+                KeyboardButton(text=MENU_LABELS["new_order"][lang]),
+                KeyboardButton(text=MENU_LABELS["buy_coin"][lang]),
+            ],
+            [
+                KeyboardButton(text=MENU_LABELS["my_orders"][lang]),
+                KeyboardButton(text=MENU_LABELS["balance"][lang]),
+            ],
+        ]
+        if settings.mini_app_url:
+            rows.append([
+                KeyboardButton(
+                    text=MENU_LABELS["mini_app"][lang],
+                    web_app=WebAppInfo(url=settings.mini_app_url),
+                )
+            ])
+        rows.append([KeyboardButton(text=MENU_LABELS["change_language"][lang])])
+        return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
+
+    def membership_keyboard(lang: str) -> ReplyKeyboardMarkup:
+        return ReplyKeyboardMarkup(
+            keyboard=[
+                [KeyboardButton(text=MENU_LABELS["check_membership"][lang])],
+                [KeyboardButton(text=MENU_LABELS["change_language"][lang])],
+            ],
+            resize_keyboard=True,
+            is_persistent=True,
+        )
+
+    def package_keyboard(packages: list[dict], lang: str) -> ReplyKeyboardMarkup:
+        rows = [
+            [KeyboardButton(
+                text=f"💠 {package['id']} · {package['name']} — "
+                     f"{package['upcoins']} UPcoin / {package['stars']} Stars"
+            )]
+            for package in packages
+        ]
+        rows.append([KeyboardButton(text=MENU_LABELS["cancel"][lang])])
+        return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
+
+    async def membership_status(user_id: int) -> tuple[bool, list[str]]:
+        missing = []
+        for channel in settings.required_channels:
+            member = await bot.get_chat_member(chat_id=channel, user_id=user_id)
+            if member.status not in {"member", "administrator", "creator"} and not (
+                member.status == "restricted" and getattr(member, "is_member", False)
+            ):
+                missing.append(channel)
+        return not missing, missing
+
+    async def has_access(message: Message, user_id: int, lang: str) -> bool:
+        if not settings.required_channels:
+            return True
+        try:
+            subscribed, missing = await membership_status(user_id)
+        except TelegramAPIError:
+            logger.exception("Telegram channel membership check failed for user %s", user_id)
+            await message.answer(localized(lang, "check_failed"))
+            return False
+        if not subscribed:
+            links = "\n".join(
+                f"• {channel} — https://t.me/{channel[1:]}" for channel in missing
+            )
+            await message.answer(
+                localized(lang, "join_required", channels=links),
+                reply_markup=membership_keyboard(lang),
+            )
+            return False
+        return True
+
+    async def continue_start(message: Message, lang: str, notify_language: bool = False) -> None:
+        if notify_language:
+            await message.answer(localized(lang, "language_saved"))
+        user = message.from_user
+        if user and not await has_access(message, user.id, lang):
+            return
+        await message.answer(localized(lang, "welcome"), reply_markup=main_menu(lang))
 
     @router.message(CommandStart())
     async def start(message: Message) -> None:
@@ -32,10 +245,46 @@ def build_bot(settings: Settings, repository: Repository):
         if not user:
             return
         repository.ensure_user(user.id, user.username, user.first_name)
+        lang = repository.get_language(user.id)
+        if lang not in TEXTS:
+            await message.answer(
+                localized("uz", "choose_language"),
+                reply_markup=language_keyboard(),
+            )
+            return
+        await continue_start(message, lang)
+
+    @router.message(Command("lang"))
+    async def change_language(message: Message, command: CommandObject) -> None:
+        user = message.from_user
+        if not user:
+            return
+        repository.ensure_user(user.id, user.username, user.first_name)
+        requested = (command.args or "").strip().lower()
+        if requested == "ru":
+            requested = "rus"
+        if requested:
+            if requested not in TEXTS:
+                await message.answer(localized(repository.get_language(user.id) or "uz", "invalid_language"))
+                return
+            repository.set_language(user.id, requested)
+            await message.answer(localized(requested, "language_changed"))
+            await continue_start(message, requested)
+            return
         await message.answer(
-            "Assalomu alaykum! Follow Buyurtma xizmatiga xush kelibsiz.",
-            reply_markup=main_menu(),
+            localized(repository.get_language(user.id) or "uz", "choose_language"),
+            reply_markup=language_keyboard(),
         )
+
+    @router.message(F.text.in_(set(LANGUAGE_LABELS)))
+    async def select_language(message: Message) -> None:
+        user = message.from_user
+        if not user or not message.text:
+            return
+        repository.ensure_user(user.id, user.username, user.first_name)
+        lang = LANGUAGE_LABELS[message.text]
+        repository.set_language(user.id, lang)
+        await continue_start(message, lang, notify_language=True)
 
     @router.pre_checkout_query()
     async def pre_checkout(query: PreCheckoutQuery) -> None:
@@ -44,38 +293,78 @@ def build_bot(settings: Settings, repository: Repository):
     @router.message(F.successful_payment)
     async def successful_payment(message: Message) -> None:
         payment = message.successful_payment
-        if not payment:
+        if not payment or not message.from_user:
             return
         credited = repository.complete_payment(
             payment.invoice_payload,
             payment.telegram_payment_charge_id,
         )
-        if credited:
-            await message.answer("To'lov tasdiqlandi. UPcoin balansingizga qo'shildi.")
-        else:
-            await message.answer("Bu to'lov allaqachon qayta ishlangan yoki topilmadi.")
+        lang = repository.get_language(message.from_user.id) or "uz"
+        key = "payment_ok" if credited else "payment_duplicate"
+        await message.answer(localized(lang, key))
 
-    @router.callback_query(F.data == "buy_coin")
-    async def buy_coin(callback) -> None:
-        packages = repository.list_packages()
-        buttons = [
-            [InlineKeyboardButton(
-                text=f"{package['name']} — {package['upcoins']} UPcoin / {package['stars']} Stars",
-                callback_data=f"package:{package['id']}",
-            )]
-            for package in packages
-        ]
-        await callback.message.answer("Paket tanlang:", reply_markup=InlineKeyboardMarkup(inline_keyboard=buttons))
-        await callback.answer()
-
-    @router.callback_query(F.data.startswith("package:"))
-    async def package_selected(callback) -> None:
-        user = callback.from_user
-        package_id = int(callback.data.split(":", 1)[1])
+    @router.message(F.text.in_(set(MENU_LABELS["check_membership"].values())))
+    async def check_membership(message: Message) -> None:
+        user = message.from_user
+        if not user:
+            return
+        lang = repository.get_language(user.id) or "uz"
         try:
-            payment = repository.create_payment(user.id, package_id)
+            subscribed, _ = await membership_status(user.id)
+        except TelegramAPIError:
+            logger.exception("Telegram channel membership check failed for user %s", user.id)
+            await message.answer(localized(lang, "check_failed"))
+            return
+        if not subscribed:
+            await message.answer(
+                localized(lang, "not_subscribed"),
+                reply_markup=membership_keyboard(lang),
+            )
+            return
+        await message.answer(localized(lang, "welcome"), reply_markup=main_menu(lang))
+
+    @router.message(F.text.in_(set(MENU_LABELS["change_language"].values())))
+    async def change_language_from_keyboard(message: Message) -> None:
+        lang = repository.get_language(message.from_user.id) or "uz"
+        await message.answer(
+            localized(lang, "choose_language"),
+            reply_markup=language_keyboard(),
+        )
+
+    @router.message(F.text.in_(set(MENU_LABELS["buy_coin"].values())))
+    async def buy_coin(message: Message) -> None:
+        user = message.from_user
+        if not user:
+            return
+        lang = repository.get_language(user.id) or "uz"
+        if not await has_access(message, user.id, lang):
+            return
+        try:
+            packages = repository.list_packages()
+        except (ValueError, RuntimeError):
+            logger.exception("Could not retrieve UPcoin packages")
+            await message.answer(localized(lang, "generic_error"))
+            return
+        await message.answer(
+            localized(lang, "packages"),
+            reply_markup=package_keyboard(packages, lang),
+        )
+
+    @router.message(F.text.regexp(re.compile(r"^💠 [1-9]\d* · ")))
+    async def select_package(message: Message) -> None:
+        user = message.from_user
+        if not user or not message.text:
+            return
+        lang = repository.get_language(user.id) or "uz"
+        if not await has_access(message, user.id, lang):
+            return
+        match = re.match(r"^💠 ([1-9]\d*) · ", message.text)
+        if not match:
+            return
+        try:
+            payment = repository.create_payment(user.id, int(match.group(1)))
         except LookupError:
-            await callback.answer("Paket topilmadi", show_alert=True)
+            await message.answer(localized(lang, "package_missing"))
             return
         await bot.send_invoice(
             chat_id=user.id,
@@ -85,56 +374,80 @@ def build_bot(settings: Settings, repository: Repository):
             currency="XTR",
             prices=[{"label": "UPcoin", "amount": payment["stars"]}],
         )
-        await callback.answer()
 
-    @router.callback_query(F.data == "balance")
-    async def balance(callback) -> None:
-        amount = repository.get_balance(callback.from_user.id)
-        await callback.message.answer(f"Joriy balans: {amount} UPcoin")
-        await callback.answer()
+    @router.message(F.text.in_(set(MENU_LABELS["cancel"].values())))
+    async def cancel_keyboard(message: Message) -> None:
+        lang = repository.get_language(message.from_user.id) or "uz"
+        await message.answer(localized(lang, "welcome"), reply_markup=main_menu(lang))
 
-    @router.callback_query(F.data == "my_orders")
-    async def my_orders(callback) -> None:
-        orders = repository.list_orders(callback.from_user.id)
+    @router.message(F.text.in_(set(MENU_LABELS["balance"].values())))
+    async def balance(message: Message) -> None:
+        user = message.from_user
+        if not user:
+            return
+        lang = repository.get_language(user.id) or "uz"
+        if not await has_access(message, user.id, lang):
+            return
+        amount = repository.get_balance(user.id)
+        await message.answer(localized(lang, "balance", amount=amount))
+
+    @router.message(F.text.in_(set(MENU_LABELS["my_orders"].values())))
+    async def my_orders(message: Message) -> None:
+        user = message.from_user
+        if not user:
+            return
+        lang = repository.get_language(user.id) or "uz"
+        if not await has_access(message, user.id, lang):
+            return
+        orders = repository.list_orders(user.id)
         if not orders:
-            await callback.message.answer("Hozircha buyurtmalar yo'q.")
-        else:
-            lines = [
-                f"{order['public_id']} — {order['status']} — "
-                f"{order['completed_subscribers']}/{order['total_subscribers']} "
-                f"({order['percentage']}%)"
-                for order in orders[:10]
-            ]
-            await callback.message.answer("\n".join(lines))
-        await callback.answer()
+            await message.answer(localized(lang, "orders_empty"))
+            return
+        lines = [
+            f"{order['public_id']} — {order['status']} — "
+            f"{order['completed_subscribers']}/{order['total_subscribers']} "
+            f"({order['percentage']}%)"
+            for order in orders[:10]
+        ]
+        await message.answer("\n".join(lines))
 
-    @router.callback_query(F.data == "new_order")
-    async def new_order(callback) -> None:
-        await callback.message.answer(
-            "Buyurtmani /order 100 2 ko'rinishida yuboring:\n"
-            "/order <obunachilar soni> <har bir obunachi uchun UPcoin>"
+    @router.message(F.text.in_(set(MENU_LABELS["new_order"].values())))
+    async def new_order(message: Message) -> None:
+        lang = repository.get_language(message.from_user.id) or "uz"
+        await message.answer(
+            localized(lang, "order_help"),
+            reply_markup=main_menu(lang),
         )
-        await callback.answer()
 
-    @router.message(F.text.startswith("/order "))
-    async def create_order(message: Message) -> None:
-        parts = message.text.split()
-        if len(parts) != 3:
-            await message.answer("Format: /order 100 2")
+    @router.message(Command("order"))
+    async def create_order(message: Message, command: CommandObject) -> None:
+        user = message.from_user
+        if not user:
+            return
+        lang = repository.get_language(user.id) or "uz"
+        if not await has_access(message, user.id, lang):
+            return
+        parts = (command.args or "").split()
+        if len(parts) != 2:
+            await message.answer(localized(lang, "order_usage"))
             return
         try:
-            subscribers = int(parts[1])
-            per_coin = int(parts[2])
+            subscribers, per_coin = map(int, parts)
             if subscribers < 1 or per_coin < 1:
                 raise ValueError
-            result = repository.create_order(message.from_user.id, subscribers, per_coin)
+            result = repository.create_order(user.id, subscribers, per_coin)
         except ValueError as exc:
-            await message.answer(str(exc) if str(exc) == "UPcoin yetarli emas" else "Sonlar musbat bo'lishi kerak.")
+            if str(exc) == "UPcoin yetarli emas":
+                await message.answer(localized(lang, "insufficient"))
+            else:
+                await message.answer(localized(lang, "positive_numbers"))
             return
-        await message.answer(
-            f"Buyurtma yaratildi: {result['public_id']}\n"
-            f"Jami: {result['total_upcoins']} UPcoin"
-        )
+        await message.answer(localized(
+            lang,
+            "order_created",
+            order=result["public_id"],
+            amount=result["total_upcoins"],
+        ))
 
     dispatcher.include_router(router)
     return bot, dispatcher

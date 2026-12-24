@@ -21,3 +21,8 @@ class Database:
         migration = Path(__file__).resolve().parent.parent / "migrations" / "0001_init.sql"
         with self.connect() as connection:
             connection.executescript(migration.read_text(encoding="utf-8"))
+            columns = {
+                row["name"] for row in connection.execute("PRAGMA table_info(users)")
+            }
+            if "language" not in columns:
+                connection.execute("ALTER TABLE users ADD COLUMN language TEXT")

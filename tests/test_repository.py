@@ -15,6 +15,17 @@ def test_order_charge_is_atomic(tmp_path) -> None:
     assert repository.get_balance(42) == 0
 
 
+def test_user_language_is_persisted(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'language.db'}")
+    database.migrate()
+    repository = Repository(database)
+    repository.ensure_user(42, "ali", "Ali")
+
+    assert repository.get_language(42) is None
+    repository.set_language(42, "rus")
+    assert repository.get_language(42) == "rus"
+
+
 def test_payment_duplicate_is_credited_once(tmp_path) -> None:
     database = Database(f"sqlite:///{tmp_path / 'payments.db'}")
     database.migrate()

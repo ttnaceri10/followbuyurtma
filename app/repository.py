@@ -35,6 +35,22 @@ class Repository:
             ).fetchone()
         return int(row["balance"]) if row else 0
 
+    def get_language(self, telegram_id: int) -> str | None:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                "SELECT language FROM users WHERE telegram_id = ?", (telegram_id,)
+            ).fetchone()
+        return row["language"] if row else None
+
+    def set_language(self, telegram_id: int, language: str) -> None:
+        with self.database.connect() as connection:
+            cursor = connection.execute(
+                "UPDATE users SET language = ? WHERE telegram_id = ?",
+                (language, telegram_id),
+            )
+            if cursor.rowcount != 1:
+                raise LookupError("Foydalanuvchi topilmadi")
+
     def create_order(self, telegram_id: int, subscribers: int, per_coin: int) -> dict:
         total = subscribers * per_coin
         public_id = f"#000{secrets.randbelow(90_000_000):08d}"

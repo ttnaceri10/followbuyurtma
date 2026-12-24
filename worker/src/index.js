@@ -128,6 +128,75 @@ async function handleRequest(request, env) {
     }
   }
 
+  const languageMatch = path.match(/^\/api\/users\/(\d+)\/language$/);
+  if (languageMatch && request.method === "GET") {
+    try {
+      requireApiSecret(request, env);
+      const row = await db.prepare(
+        "SELECT language FROM users WHERE telegram_id = ?",
+      ).bind(Number(languageMatch[1])).first();
+      return json({ language: row?.language || null });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+    }
+  }
+
+  if (languageMatch && request.method === "POST") {
+    try {
+      requireApiSecret(request, env);
+      const body = await request.json();
+      if (!["uz", "rus", "eng"].includes(body.language)) {
+        return json({ error: "Noto'g'ri til kodi" }, 400);
+      }
+      const result = await db.prepare(
+        "UPDATE users SET language = ? WHERE telegram_id = ?",
+      ).bind(body.language, Number(languageMatch[1])).run();
+      if (result.meta.changes !== 1) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+    }
+  }
+
+  const botBalanceMatch = path.match(/^\/api\/users\/(\d+)\/balance$/);
+  if (botBalanceMatch && request.method === "GET") {
+    try {
+      requireApiSecret(request, env);
+      const telegramId = Number(botBalanceMatch[1]);
+      const row = await db.prepare(
+        "SELECT balance FROM wallets WHERE telegram_id = ?",
+      ).bind(telegramId).first();
+      return json({ balance: row?.balance || 0 });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+    }
+  }
+
+  const botOrdersMatch = path.match(/^\/api\/users\/(\d+)\/orders$/);
+  if (botOrdersMatch && request.method === "GET") {
+    try {
+      requireApiSecret(request, env);
+      const telegramId = Number(botOrdersMatch[1]);
+      const result = await db.prepare(`
+        SELECT id, public_id, total_subscribers, completed_subscribers,
+               total_upcoins, status, created_at, completed_at
+        FROM orders WHERE telegram_id=? ORDER BY id DESC
+      `).bind(telegramId).all();
+      const orders = result.results.map(order => {
+        const total = order.total_subscribers;
+        const completed = order.completed_subscribers;
+        return {
+          ...order,
+          percentage: total ? Math.round(completed * 100 / total * 100) / 100 : 0,
+          remaining_subscribers: Math.max(total - completed, 0),
+        };
+      });
+      return json({ orders });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+    }
+  }
+
   if (path === "/api/me/balance" && request.method === "GET") {
     try {
       const user = await verifyTelegramInitData(
@@ -140,45 +209,6 @@ async function handleRequest(request, env) {
       return json({ balance: row?.balance || 0 });
     } catch (error) {
       return json({ error: error.message }, 401);
-    }
-
-    const botBalanceMatch = path.match(/^\/api\/users\/(\d+)\/balance$/);
-    if (botBalanceMatch && request.method === "GET") {
-      try {
-        requireApiSecret(request, env);
-        const telegramId = Number(botBalanceMatch[1]);
-        const row = await db.prepare(
-          "SELECT balance FROM wallets WHERE telegram_id = ?",
-        ).bind(telegramId).first();
-        return json({ balance: row?.balance || 0 });
-      } catch (error) {
-        return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
-      }
-
-      const botOrdersMatch = path.match(/^\/api\/users\/(\d+)\/orders$/);
-      if (botOrdersMatch && request.method === "GET") {
-        try {
-          requireApiSecret(request, env);
-          const telegramId = Number(botOrdersMatch[1]);
-          const result = await db.prepare(`
-            SELECT id, public_id, total_subscribers, completed_subscribers,
-                   total_upcoins, status, created_at, completed_at
-            FROM orders WHERE telegram_id=? ORDER BY id DESC
-          `).bind(telegramId).all();
-          const orders = result.results.map(order => {
-            const total = order.total_subscribers;
-            const completed = order.completed_subscribers;
-            return {
-              ...order,
-              percentage: total ? Math.round(completed * 100 / total * 100) / 100 : 0,
-              remaining_subscribers: Math.max(total - completed, 0),
-            };
-          });
-          return json({ orders });
-        } catch (error) {
-          return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
-        }
-      }
     }
   }
 

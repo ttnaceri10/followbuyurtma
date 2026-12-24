@@ -40,6 +40,16 @@ class D1Client:
     def get_balance(self, telegram_id: int) -> int:
         return self._request("GET", f"/api/users/{telegram_id}/balance")["balance"]
 
+    def get_language(self, telegram_id: int) -> str | None:
+        return self._request("GET", f"/api/users/{telegram_id}/language")["language"]
+
+    def set_language(self, telegram_id: int, language: str) -> None:
+        self._request(
+            "POST",
+            f"/api/users/{telegram_id}/language",
+            json={"language": language},
+        )
+
     def create_order(self, telegram_id: int, subscribers: int, per_coin: int) -> dict:
         return self._request(
             "POST",
