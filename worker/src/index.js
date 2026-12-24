@@ -989,7 +989,7 @@ async function handleRequest(request, env) {
       ]);
       return json({
         active: user?.status === "active",
-        language: user?.language || "uz",
+        language: user?.language || null,
         ...(channels ? { subscription_channels: channels.results } : {}),
       });
     } catch (error) {
