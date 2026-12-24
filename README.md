@@ -56,11 +56,11 @@ Bot `/start` dan keyin tilni bir marta so'raydi va tanlovni D1'da saqlaydi; foyd
 
 ## Tadbirlar, konkurslar va admin rollari
 
-Mini App bosh sahifasida faol tadbir va konkurslar ko'rinadi. Admin Paneldagi **Obunalar** bo'limida global majburiy yoki ixtiyoriy public `@username` kanal/guruhlar boshqariladi. Majburiy obuna bot amallarini hamda Mini App'da buyurtma yaratish va konkursga qatnashishni cheklaydi; ixtiyoriy obuna faqat tavsiya qilinadi. Botdagi `.env` `REQUIRED_CHANNELS` eski sozlamasi ham qo'llab-quvvatlanadi.
+Mini App bosh sahifasida faol tadbir va konkurslar ko'rinadi. Admin Paneldagi **Tadbirlar** va **Konkurslar** bo'limlari alohida boshqariladi. **Obunalar** bo'limida global majburiy yoki ixtiyoriy public `@username` kanal/guruhlar boshqariladi. Majburiy obuna bot amallarini hamda Mini App'da buyurtma yaratish va konkursga qatnashishni cheklaydi; ixtiyoriy obuna faqat tavsiya qilinadi. Botdagi `.env` `REQUIRED_CHANNELS` eski sozlamasi ham qo'llab-quvvatlanadi.
 
-Admin Paneldagi **Konkurslar** bo'limi `contests.manage` ruxsatiga ega adminlarga konkurs yaratish, tahrirlash va o'chirish imkonini beradi. Har bir konkursda majburiy obuna qatnashishni cheklaydi, ixtiyoriy obuna esa faqat tavsiya qilinadi. Telegram orqali tekshirish uchun bot tegishli chatlarga qo'shilgan bo'lishi kerak.
+Admin Panelda `dashboard.view` dashboard metrikalari va 30 kunlik user diagrammasini, `users.manage` userlar ro'yxati/qidiruvi, qo'shish, tahrirlash va ban holatini, `coins.manage` UPcoin yuborishni boshqaradi. Dashboard online userlarni so'nggi 5 daqiqadagi faollik bo'yicha hisoblaydi; bot xabarlar faoliyatni D1'ga yozadi. `events.manage`, `contests.manage` va `promocodes.manage` alohida tadbir, konkurs va promokodlarni boshqaradi. Promokod mukofotlari UPcoin, 1-100% chegirma yoki maxsus sovg'a bo'lishi mumkin; hozircha user redeem jarayoni yo'q.
 
-**Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `orders.manage`, `payments.refund`, `contests.manage`, `subscriptions.manage`, `roles.manage`.
+**Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `dashboard.view`, `users.manage`, `coins.manage`, `orders.manage`, `payments.refund`, `events.manage`, `contests.manage`, `promocodes.manage`, `subscriptions.manage`, `roles.manage`.
 
 D1 sxemasini yangilash migratsiyalar orqali bajariladi:
 

@@ -39,6 +39,7 @@ const statusNames = {
 let activeTab = "home";
 let allOrders = [];
 let contests = [];
+let events = [];
 let globalSubscriptions = [];
 let subscriptionMessage = "";
 let subscriptionMessageIsError = false;
@@ -49,6 +50,12 @@ let adminData = null;
 let adminError = "";
 let adminSection = "overview";
 let adminContests = [];
+let adminEvents = [];
+let adminUsers = [];
+let adminUserTotal = 0;
+let adminUserQuery = "";
+let adminUserOffset = 0;
+let adminPromoCodes = [];
 let adminSubscriptions = null;
 let adminRoles = null;
 
@@ -120,7 +127,9 @@ function renderHome() {
       ${metric(doneSubscribers, "Bajarilgan")}
     </section>
     ${renderGlobalSubscriptions(true)}
-    <h2 class="section-title">Tadbirlar va konkurslar</h2>
+    <h2 class="section-title">Tadbirlar</h2>
+    ${renderEventCards()}
+    <h2 class="section-title">Konkurslar</h2>
     ${renderContestCards()}
     <section class="quick-card">
       <h2 class="section-title">Tezkor amallar</h2>
@@ -130,6 +139,20 @@ function renderHome() {
     <h2 class="section-title">So‘nggi buyurtmalar</h2>
     ${renderOrderList(allOrders.slice(0, 3), "Hozircha buyurtmalar yo‘q")}
   `;
+}
+
+function renderEventCards() {
+  if (!events.length) return `<div class="empty">Hozircha faol tadbir yo‘q.</div>`;
+  return `<div class="contest-list">${events.map(event => `
+    <article class="contest-card event-card">
+      <h3>${escapeHtml(event.title)}</h3>
+      <p>${escapeHtml(event.description || "Tadbir haqida qo‘shimcha ma’lumot yo‘q.")}</p>
+      <div class="contest-dates">
+        <span>Boshlanishi: ${escapeHtml(formatTashkent(event.starts_at))}</span>
+        <span>Tugashi: ${escapeHtml(formatTashkent(event.ends_at))}</span>
+      </div>
+    </article>
+  `).join("")}</div>`;
 }
 
 function renderContestCards() {
@@ -305,13 +328,23 @@ function renderProfile() {
 
 function adminSectionNav(active) {
   const permissions = profile?.admin_permissions || [];
+  const isSuperAdmin = profile?.admin_role === "super_admin";
+  const can = permission => isSuperAdmin || permissions.includes(permission);
+  const canManageUsers = can("users.manage");
+  const canManageCoins = can("coins.manage");
   const canManageContests = profile?.admin_role === "super_admin" || permissions.includes("contests.manage");
+  const canManageEvents = can("events.manage");
+  const canManagePromocodes = can("promocodes.manage");
   const canManageRoles = profile?.admin_role === "super_admin" || permissions.includes("roles.manage");
   const canManageSubscriptions = profile?.admin_role === "super_admin" || permissions.includes("subscriptions.manage");
   return `
     <div class="admin-section-nav">
-      <button class="secondary-button ${active === "overview" ? "active" : ""}" type="button" data-admin-section="overview">Umumiy</button>
+      ${can("dashboard.view") ? `<button class="secondary-button ${active === "overview" ? "active" : ""}" type="button" data-admin-section="overview">Dashboard</button>` : ""}
+      ${canManageUsers ? `<button class="secondary-button ${active === "users" ? "active" : ""}" type="button" data-admin-section="users">Foydalanuvchilar</button>` : ""}
+      ${canManageCoins ? `<button class="secondary-button ${active === "coins" ? "active" : ""}" type="button" data-admin-section="coins">UPcoin yuborish</button>` : ""}
       ${canManageContests ? `<button class="secondary-button ${active === "contests" ? "active" : ""}" type="button" data-admin-section="contests">Konkurslar</button>` : ""}
+      ${canManageEvents ? `<button class="secondary-button ${active === "events" ? "active" : ""}" type="button" data-admin-section="events">Tadbirlar</button>` : ""}
+      ${canManagePromocodes ? `<button class="secondary-button ${active === "promocodes" ? "active" : ""}" type="button" data-admin-section="promocodes">Promokodlar</button>` : ""}
       ${canManageSubscriptions ? `<button class="secondary-button ${active === "subscriptions" ? "active" : ""}" type="button" data-admin-section="subscriptions">Obunalar</button>` : ""}
       ${canManageRoles ? `<button class="secondary-button ${active === "roles" ? "active" : ""}" type="button" data-admin-section="roles">Rollar</button>` : ""}
     </div>
@@ -374,6 +407,191 @@ function renderAdminContests() {
   `;
 }
 
+function renderEventForm(event = null) {
+  const id = event?.id || "";
+  return `
+    <form class="event-form form-card" data-event-id="${escapeHtml(id)}">
+      <h3>${event ? "Tadbirni tahrirlash" : "Yangi tadbir"}</h3>
+      <label class="field"><span>Nomi</span>
+        <input name="title" maxlength="120" value="${escapeHtml(event?.title || "")}" required>
+      </label>
+      <label class="field"><span>Tavsif</span>
+        <textarea name="description" rows="3" maxlength="4000">${escapeHtml(event?.description || "")}</textarea>
+      </label>
+      <div class="date-fields">
+        <label class="field"><span>Boshlanishi</span><input name="starts_at" type="datetime-local" value="${localDateTime(event?.starts_at)}"></label>
+        <label class="field"><span>Tugashi</span><input name="ends_at" type="datetime-local" value="${localDateTime(event?.ends_at)}"></label>
+      </div>
+      <label class="field"><span>Holati</span>
+        <select name="status">
+          <option value="draft" ${event?.status === "draft" ? "selected" : ""}>Qoralama</option>
+          <option value="active" ${!event || event.status === "active" ? "selected" : ""}>Faol</option>
+          <option value="completed" ${event?.status === "completed" ? "selected" : ""}>Yakunlangan</option>
+          <option value="cancelled" ${event?.status === "cancelled" ? "selected" : ""}>Bekor qilingan</option>
+        </select>
+      </label>
+      <div class="form-actions">
+        <button class="primary-button" type="submit">${event ? "O‘zgarishlarni saqlash" : "Tadbir yaratish"}</button>
+        ${event ? `<button class="secondary-button danger-button" type="button" data-delete-event="${escapeHtml(id)}">O‘chirish</button>` : ""}
+      </div>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+  `;
+}
+
+function renderAdminEvents() {
+  const cards = adminEvents.map(event => renderEventForm(event)).join("");
+  return `
+    <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
+    ${adminSectionNav("events")}
+    <h2 class="section-title">Tadbirlarni boshqarish</h2>
+    ${renderEventForm()}
+    ${cards || `<div class="empty">Hozircha tadbir yaratilmagan.</div>`}
+  `;
+}
+
+function renderPromoForm(promo = null) {
+  const id = promo?.id || "";
+  const type = promo?.reward_type || "upcoins";
+  return `
+    <form class="promo-form form-card" data-promo-id="${escapeHtml(id)}">
+      <h3>${promo ? "Promokodni tahrirlash" : "Yangi promokod"}</h3>
+      <label class="field"><span>Promokod</span>
+        <input name="code" maxlength="32" pattern="[A-Za-z0-9_-]{3,32}"
+          value="${escapeHtml(promo?.code || "")}" placeholder="WELCOME100" required>
+      </label>
+      <label class="field"><span>Mukofot turi</span>
+        <select name="reward_type">
+          <option value="upcoins" ${type === "upcoins" ? "selected" : ""}>UPcoin</option>
+          <option value="discount_percent" ${type === "discount_percent" ? "selected" : ""}>Chegirma foizi</option>
+          <option value="gift" ${type === "gift" ? "selected" : ""}>Maxsus sovg‘a</option>
+        </select>
+      </label>
+      <label class="field"><span>Qiymati (UPcoin yoki foiz)</span>
+        <input name="reward_value" type="number" min="1" max="1000000000" step="1"
+          value="${type === "gift" ? "" : escapeHtml(promo?.reward_value ?? "")}">
+      </label>
+      <label class="field"><span>Sovg‘a tavsifi (sovg‘a turi uchun)</span>
+        <textarea name="gift_description" rows="2" maxlength="200">${escapeHtml(promo?.gift_description || "")}</textarea>
+      </label>
+      <label class="field"><span>Holati</span>
+        <select name="status">
+          <option value="active" ${!promo || promo.status === "active" ? "selected" : ""}>Faol</option>
+          <option value="disabled" ${promo?.status === "disabled" ? "selected" : ""}>O‘chirilgan</option>
+        </select>
+      </label>
+      <div class="form-actions">
+        <button class="primary-button" type="submit">${promo ? "Saqlash" : "Promokod yaratish"}</button>
+        ${promo ? `<button class="secondary-button danger-button" type="button" data-delete-promo="${escapeHtml(id)}">O‘chirish</button>` : ""}
+      </div>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+  `;
+}
+
+function renderAdminPromocodes() {
+  const cards = adminPromoCodes.map(promo => renderPromoForm(promo)).join("");
+  return `
+    <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
+    ${adminSectionNav("promocodes")}
+    <h2 class="section-title">Promokodlarni boshqarish</h2>
+    <p class="form-hint">Promokodlar hozircha admin panelda saqlanadi; userlar uchun aktivatsiya yoqilmagan.</p>
+    ${renderPromoForm()}
+    ${cards || `<div class="empty">Hozircha promokod yaratilmagan.</div>`}
+  `;
+}
+
+function renderAdminUsers() {
+  const isSuperAdmin = profile?.admin_role === "super_admin";
+  const canManageCoins = profile?.admin_role === "super_admin" ||
+    (profile?.admin_permissions || []).includes("coins.manage");
+  const rows = adminUsers.map(user => `
+    <article class="admin-user-card">
+      <div class="admin-user-heading">
+        <strong>${escapeHtml(user.nickname || "Foydalanuvchi")}</strong>
+        <span class="user-status ${user.status === "banned" ? "banned" : ""}">${user.status === "banned" ? "Ban qilingan" : "Faol"}</span>
+      </div>
+      <div class="user-identifiers">
+        <span>@${escapeHtml(user.username || "username yo‘q")}</span>
+        <span>Ichki ID: ${escapeHtml(user.id)}</span>
+        <span>Telegram ID: ${escapeHtml(user.telegram_id)}</span>
+        <span>Role: ${escapeHtml(user.role)}</span>
+        <span>Balans: ${escapeHtml(user.balance)} UPcoin</span>
+      </div>
+      <form class="admin-user-edit-form" data-telegram-id="${Number(user.telegram_id)}">
+        <label class="field"><span>Nickname</span><input name="nickname" maxlength="64" value="${escapeHtml(user.nickname || "")}" required></label>
+        <label class="field"><span>Username ( @ siz )</span><input name="username" maxlength="33" value="${escapeHtml(user.username || "")}"></label>
+        <label class="field"><span>Holati</span>
+          <select name="status">
+            <option value="active" ${user.status === "active" ? "selected" : ""}>Faol</option>
+            ${user.role === "super_admin" ? "" : `<option value="banned" ${user.status === "banned" ? "selected" : ""}>Ban qilingan</option>`}
+          </select>
+        </label>
+        <button class="secondary-button" type="submit">Profilni saqlash</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+      ${isSuperAdmin && user.role !== "super_admin" ? `
+        <form class="admin-user-role-form" data-telegram-id="${Number(user.telegram_id)}">
+          <label class="field"><span>Role</span>
+            <select name="role">
+              <option value="" ${user.role === "user" ? "selected" : ""}>Foydalanuvchi</option>
+              ${(adminRoles?.roles || []).map(role => `<option value="${escapeHtml(role.name)}" ${user.role === role.name ? "selected" : ""}>${escapeHtml(role.name)}</option>`).join("")}
+            </select>
+          </label>
+          <button class="secondary-button" type="submit">Rolni saqlash</button>
+          <div class="form-message" aria-live="polite"></div>
+        </form>
+      ` : ""}
+      ${canManageCoins ? `
+        <form class="admin-user-coins-form" data-telegram-id="${Number(user.telegram_id)}">
+          <label class="field"><span>UPcoin yuborish</span><input name="amount" type="number" min="1" step="1" inputmode="numeric" required></label>
+          <button class="secondary-button" type="submit">Yuborish</button>
+          <div class="form-message" aria-live="polite"></div>
+        </form>
+      ` : ""}
+    </article>
+  `).join("");
+  const canManageUsers = profile?.admin_role === "super_admin" ||
+    (profile?.admin_permissions || []).includes("users.manage");
+  return `
+    <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
+    ${adminSectionNav("users")}
+    <h2 class="section-title">Foydalanuvchilar · ${Number(adminUserTotal)}</h2>
+    <form class="admin-user-search search">
+      <input name="query" type="search" placeholder="Ism, username yoki ID bo‘yicha qidirish" value="${escapeHtml(adminUserQuery)}">
+      <button class="secondary-button" type="submit">Qidirish</button>
+    </form>
+    ${canManageUsers ? `
+      <form class="admin-user-create-form form-card">
+        <h3>Foydalanuvchi qo‘shish</h3>
+        <label class="field"><span>Telegram ID</span><input name="telegram_id" type="number" min="1" step="1" required></label>
+        <label class="field"><span>Nickname</span><input name="nickname" maxlength="64" required></label>
+        <label class="field"><span>Username (ixtiyoriy, @ siz)</span><input name="username" maxlength="33"></label>
+        <button class="primary-button" type="submit">Foydalanuvchi qo‘shish</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+    ` : ""}
+    ${rows ? `<div class="admin-users">${rows}</div>` : `<div class="empty">Foydalanuvchilar topilmadi.</div>`}
+    ${adminUserOffset + adminUsers.length < adminUserTotal
+      ? `<button class="secondary-button" type="button" data-load-more-users>Yana yuklash</button>`
+      : ""}
+  `;
+}
+
+function renderAdminCoins() {
+  return `
+    <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
+    ${adminSectionNav("coins")}
+    <h2 class="section-title">UPcoin yuborish</h2>
+    <form class="admin-coins-form form-card">
+      <label class="field"><span>Qabul qiluvchining Telegram ID raqami</span><input name="telegram_id" type="number" min="1" step="1" required></label>
+      <label class="field"><span>UPcoin miqdori</span><input name="amount" type="number" min="1" max="1000000000" step="1" required></label>
+      <button class="primary-button" type="submit">UPcoin yuborish</button>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+  `;
+}
+
 function renderAdminSubscriptions() {
   if (!adminSubscriptions) return `<div class="empty">Obunalar yuklanmoqda...</div>`;
   const form = channel => `
@@ -411,9 +629,14 @@ function renderAdminRoles() {
   if (!adminRoles) return `<div class="empty">Role ma’lumotlari yuklanmoqda...</div>`;
   const isSuperAdmin = profile?.admin_role === "super_admin";
   const permissions = [
+    ["dashboard.view", "Dashboardni ko‘rish"],
+    ["users.manage", "Foydalanuvchilarni boshqarish"],
+    ["coins.manage", "UPcoin yuborish"],
     ["orders.manage", "Buyurtmalarni boshqarish"],
     ["payments.refund", "To‘lovlarni qaytarish"],
     ["contests.manage", "Konkurslarni boshqarish"],
+    ["events.manage", "Tadbirlarni boshqarish"],
+    ["promocodes.manage", "Promokodlarni boshqarish"],
     ["subscriptions.manage", "Umumiy obunalarni boshqarish"],
     ...(isSuperAdmin ? [["roles.manage", "Role yaratish va boshqarish"]] : []),
   ];
@@ -472,11 +695,24 @@ function renderAdminPanel() {
       <div class="empty error">${escapeHtml(adminError)}</div>
     `;
   }
-  if (!adminData) return `<div class="empty">Admin ma’lumotlari yuklanmoqda...</div>`;
+  if (adminSection === "users") return renderAdminUsers();
+  if (adminSection === "coins") return renderAdminCoins();
   if (adminSection === "contests") return renderAdminContests();
+  if (adminSection === "events") return renderAdminEvents();
+  if (adminSection === "promocodes") return renderAdminPromocodes();
   if (adminSection === "subscriptions") return renderAdminSubscriptions();
   if (adminSection === "roles") return renderAdminRoles();
+  if (!adminData) return `<div class="empty">Admin ma’lumotlari yuklanmoqda...</div>`;
   const totals = adminData.totals;
+  const chart = adminData.user_chart || [];
+  const maxChartValue = Math.max(1, ...chart.map(item => Number(item.total) || 0));
+  const chartBars = chart.map(item => `
+    <div class="chart-column" title="${escapeHtml(item.day)}: ${Number(item.total)}">
+      <span class="chart-value">${Number(item.total)}</span>
+      <i style="height:${Math.max(3, Number(item.total) / maxChartValue * 100)}%"></i>
+      <small>${escapeHtml(String(item.day).slice(5))}</small>
+    </div>
+  `).join("");
   const rows = adminData.orders.map(order => `
     <form class="admin-order-form" data-order-id="${Number(order.id)}">
       <div class="order-title">
@@ -504,9 +740,18 @@ function renderAdminPanel() {
     <button class="secondary-button" type="button" data-navigate="profile">← Profilga qaytish</button>
     ${adminSectionNav("overview")}
     <section class="summary admin-summary">
-      ${metric(totals.users, "Foydalanuvchilar")}
+      ${metric(totals.users, "Barcha userlar")}
+      ${metric(totals.online_users, "Online (5 daqiqa)")}
       ${metric(totals.orders, "Buyurtmalar")}
-      ${metric(totals.payments, "To‘lovlar")}
+      ${metric(totals.events, "Tadbirlar")}
+      ${metric(totals.contests, "Konkurslar")}
+      ${metric(totals.stars, "Ishlangan Stars")}
+    </section>
+    <section class="user-chart-card">
+      <h2 class="section-title">Yangi foydalanuvchilar · 30 kun</h2>
+      ${chartBars
+        ? `<div class="user-chart">${chartBars}</div>`
+        : `<div class="empty">Bu davrda yangi foydalanuvchilar yo‘q.</div>`}
     </section>
     <h2 class="section-title">So‘nggi buyurtmalar</h2>
     ${rows ? `<div class="admin-orders">${rows}</div>` : `<div class="empty">Buyurtmalar mavjud emas.</div>`}
@@ -550,6 +795,10 @@ function render() {
   bindSearch();
   bindOrderForm();
   bindAdminForms();
+  bindAdminUserForms();
+  bindAdminCoinsForms();
+  bindEventForms();
+  bindPromoForms();
   bindContestJoin();
   bindContestForms();
   bindRoleForms();
@@ -595,16 +844,29 @@ async function checkSubscriptions() {
 
 async function openAdminPanel() {
   activeTab = "admin";
-  adminSection = "overview";
   adminData = null;
   adminError = "";
-  render();
-  try {
-    adminData = await api("/api/admin/me/overview");
-  } catch (error) {
-    adminError = error.message;
+  const permissions = profile?.admin_permissions || [];
+  const isSuperAdmin = profile?.admin_role === "super_admin";
+  const can = permission => isSuperAdmin || permissions.includes(permission);
+  const sections = [
+    ["overview", "dashboard.view"],
+    ["users", "users.manage"],
+    ["coins", "coins.manage"],
+    ["events", "events.manage"],
+    ["contests", "contests.manage"],
+    ["promocodes", "promocodes.manage"],
+    ["subscriptions", "subscriptions.manage"],
+    ["roles", "roles.manage"],
+  ];
+  const firstSection = sections.find(([, permission]) => can(permission));
+  if (!firstSection) {
+    adminSection = "overview";
+    adminError = "Admin panel uchun ruxsat topilmadi.";
+    render();
+    return;
   }
-  render();
+  await openAdminSection(firstSection[0]);
 }
 
 async function openAdminSection(section) {
@@ -615,8 +877,19 @@ async function openAdminSection(section) {
   try {
     if (section === "overview") {
       adminData = await api("/api/admin/me/overview");
+    } else if (section === "users") {
+      adminUserQuery = "";
+      adminUserOffset = 0;
+      await loadAdminUsers(true);
+      if (profile?.admin_role === "super_admin") {
+        adminRoles = await api("/api/admin/me/roles");
+      }
+    } else if (section === "events") {
+      adminEvents = (await api("/api/admin/me/events")).events;
     } else if (section === "contests") {
       adminContests = (await api("/api/admin/me/contests")).contests;
+    } else if (section === "promocodes") {
+      adminPromoCodes = (await api("/api/admin/me/promocodes")).promocodes;
     } else if (section === "subscriptions") {
       adminSubscriptions = (await api("/api/admin/me/subscriptions")).channels;
     } else if (section === "roles") {
@@ -626,6 +899,22 @@ async function openAdminSection(section) {
     adminError = error.message;
   }
   render();
+}
+
+async function loadAdminUsers(reset = false) {
+  if (reset) {
+    adminUsers = [];
+    adminUserOffset = 0;
+  }
+  const params = new URLSearchParams({
+    q: adminUserQuery,
+    offset: String(adminUserOffset),
+    limit: "50",
+  });
+  const result = await api(`/api/admin/me/users?${params}`);
+  adminUserTotal = Number(result.total);
+  adminUserOffset = Number(result.offset) + result.users.length;
+  adminUsers = reset ? result.users : [...adminUsers, ...result.users];
 }
 
 function bindAdminForms() {
@@ -650,6 +939,254 @@ function bindAdminForms() {
       } catch (error) {
         message.textContent = error.message;
         message.className = "admin-order-message error";
+        button.disabled = false;
+      }
+    });
+  });
+}
+
+function bindAdminUserForms() {
+  page.querySelector(".admin-user-search")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    adminUserQuery = event.currentTarget.elements.query.value.trim();
+    try {
+      await loadAdminUsers(true);
+      render();
+    } catch (error) {
+      adminError = error.message;
+      render();
+    }
+  });
+
+  page.querySelector("[data-load-more-users]")?.addEventListener("click", async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      await loadAdminUsers();
+      render();
+    } catch (error) {
+      adminError = error.message;
+      render();
+    }
+  });
+
+  page.querySelector(".admin-user-create-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    button.disabled = true;
+    try {
+      await api("/api/admin/me/users", {
+        method: "POST",
+        body: JSON.stringify({
+          telegram_id: Number(form.elements.telegram_id.value),
+          nickname: form.elements.nickname.value,
+          username: form.elements.username.value,
+        }),
+      });
+      notice = "Foydalanuvchi qo‘shildi.";
+      await openAdminSection("users");
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
+  page.querySelectorAll(".admin-user-edit-form").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector(".form-message");
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/users/${encodeURIComponent(form.dataset.telegramId)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            nickname: form.elements.nickname.value,
+            username: form.elements.username.value,
+            status: form.elements.status.value,
+          }),
+        });
+        notice = "Foydalanuvchi yangilandi.";
+        await openAdminSection("users");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll(".admin-user-role-form").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector(".form-message");
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/admins/${encodeURIComponent(form.dataset.telegramId)}/role`, {
+          method: "PUT",
+          body: JSON.stringify({ role: form.elements.role.value || null }),
+        });
+        notice = "Foydalanuvchi roli yangilandi.";
+        await loadAdminUsers(true);
+        render();
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll(".admin-user-coins-form").forEach(form => {
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      sendAdminCoins(
+        form.dataset.telegramId,
+        form.elements.amount.value,
+        form.querySelector(".form-message"),
+        form.querySelector('button[type="submit"]'),
+      );
+    });
+  });
+}
+
+async function sendAdminCoins(telegramId, amount, message, button) {
+  button.disabled = true;
+  message.textContent = "";
+  try {
+    await api(`/api/admin/me/users/${encodeURIComponent(telegramId)}/upcoins`, {
+      method: "POST",
+      body: JSON.stringify({ amount: Number(amount) }),
+    });
+    notice = `${amount} UPcoin yuborildi.`;
+    await openAdminSection(adminSection);
+  } catch (error) {
+    message.textContent = error.message;
+    message.className = "form-message error";
+    button.disabled = false;
+  }
+}
+
+function bindAdminCoinsForms() {
+  page.querySelector(".admin-coins-form")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    sendAdminCoins(
+      form.elements.telegram_id.value,
+      form.elements.amount.value,
+      form.querySelector(".form-message"),
+      form.querySelector('button[type="submit"]'),
+    );
+  });
+}
+
+function bindEventForms() {
+  page.querySelectorAll(".event-form").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector(".form-message");
+      button.disabled = true;
+      const payload = {
+        title: form.elements.title.value,
+        description: form.elements.description.value,
+        starts_at: form.elements.starts_at.value
+          ? new Date(form.elements.starts_at.value).toISOString()
+          : null,
+        ends_at: form.elements.ends_at.value
+          ? new Date(form.elements.ends_at.value).toISOString()
+          : null,
+        status: form.elements.status.value,
+      };
+      const eventId = form.dataset.eventId;
+      try {
+        await api(eventId
+          ? `/api/admin/me/events/${encodeURIComponent(eventId)}`
+          : "/api/admin/me/events", {
+          method: eventId ? "PUT" : "POST",
+          body: JSON.stringify(payload),
+        });
+        notice = eventId ? "Tadbir yangilandi." : "Tadbir yaratildi.";
+        await openAdminSection("events");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-delete-event]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Tadbir o‘chirilsinmi?")) return;
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/events/${encodeURIComponent(button.dataset.deleteEvent)}`, {
+          method: "DELETE",
+        });
+        notice = "Tadbir o‘chirildi.";
+        await openAdminSection("events");
+      } catch (error) {
+        const message = button.closest("form").querySelector(".form-message");
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+}
+
+function bindPromoForms() {
+  page.querySelectorAll(".promo-form").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector(".form-message");
+      button.disabled = true;
+      const rewardType = form.elements.reward_type.value;
+      const payload = {
+        code: form.elements.code.value,
+        reward_type: rewardType,
+        reward_value: rewardType === "gift" ? null : Number(form.elements.reward_value.value),
+        gift_description: form.elements.gift_description.value,
+        status: form.elements.status.value,
+      };
+      const promoId = form.dataset.promoId;
+      try {
+        await api(promoId
+          ? `/api/admin/me/promocodes/${encodeURIComponent(promoId)}`
+          : "/api/admin/me/promocodes", {
+          method: promoId ? "PUT" : "POST",
+          body: JSON.stringify(payload),
+        });
+        notice = promoId ? "Promokod yangilandi." : "Promokod yaratildi.";
+        await openAdminSection("promocodes");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-delete-promo]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Promokod o‘chirilsinmi?")) return;
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/promocodes/${encodeURIComponent(button.dataset.deletePromo)}`, {
+          method: "DELETE",
+        });
+        notice = "Promokod o‘chirildi.";
+        await openAdminSection("promocodes");
+      } catch (error) {
+        const message = button.closest("form").querySelector(".form-message");
+        message.textContent = error.message;
+        message.className = "form-message error";
         button.disabled = false;
       }
     });
@@ -929,14 +1466,16 @@ function bindOrderForm() {
 }
 
 async function loadData() {
-  const [ordersData, profileData, contestData, subscriptionsData] = await Promise.all([
+  const [ordersData, profileData, eventData, contestData, subscriptionsData] = await Promise.all([
     api("/api/me/orders"),
     api("/api/me/profile"),
+    api("/api/me/events"),
     api("/api/me/contests"),
     api("/api/me/subscriptions"),
   ]);
   allOrders = ordersData.orders;
   profile = profileData.profile;
+  events = eventData.events;
   contests = contestData.contests;
   globalSubscriptions = subscriptionsData.channels;
 }

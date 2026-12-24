@@ -124,6 +124,24 @@ th { color: var(--muted); font-weight: 700; }
 .permission-list { display: grid; gap: 8px; }
 .permission-option { display: flex; align-items: center; gap: 9px; color: var(--text); font-size: 13px; }
 .permission-option input { accent-color: var(--cyan); width: 16px; height: 16px; }
+.admin-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.user-chart-card { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
+.user-chart { display: flex; min-height: 150px; align-items: flex-end; gap: 4px; overflow-x: auto; padding: 10px 2px 0; }
+.chart-column { display: grid; flex: 1 0 20px; height: 130px; grid-template-rows: 16px 1fr 18px; justify-items: center; color: var(--muted); }
+.chart-column i { display: block; align-self: end; width: min(100%, 18px); min-height: 3px; border-radius: 5px 5px 1px 1px; background: linear-gradient(0deg, var(--violet), var(--cyan)); }
+.chart-column small, .chart-value { font-size: 9px; }
+.admin-user-search { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.admin-users { display: grid; gap: 10px; }
+.admin-user-card { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
+.admin-user-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.user-status { color: var(--green); font-size: 12px; }
+.user-status.banned { color: var(--danger); }
+.user-identifiers { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.admin-user-edit-form, .admin-user-coins-form { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.admin-user-coins-form { grid-template-columns: 1fr auto; align-items: end; }
+.admin-user-coins-form .form-message { grid-column: 1 / -1; }
+.event-card h3 { margin: 0; font-size: 17px; }
+.event-card { border-color: rgba(157,114,255,.24); }
 .bottom-nav {
   position: fixed;
   z-index: 10;

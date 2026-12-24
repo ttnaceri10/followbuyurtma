@@ -33,6 +33,7 @@ TEXTS = {
         "invalid_language": "Til kodi noto'g'ri. uz, rus yoki eng dan foydalaning.",
         "language_usage": "Tilni o'zgartirish: /lang uz, /lang rus yoki /lang eng",
         "welcome": "Follow Buyurtma xizmatiga xush kelibsiz.",
+        "banned": "Hisobingiz bloklangan. Yordam uchun administratorga murojaat qiling.",
         "join_required": "Davom etish uchun quyidagi kanal/guruhlarga obuna bo'ling:\n{channels}\n\nObuna bo'lgach, «A'zolikni tekshirish» tugmasini bosing.",
         "not_subscribed": "Hali barcha kanal/guruhlarga obuna bo'lmagansiz.",
         "check_failed": "Obunani tekshirib bo'lmadi. Bot kanal/guruhga qo'shilganini tekshiring va qayta urinib ko'ring.",
@@ -57,6 +58,7 @@ TEXTS = {
         "invalid_language": "Неверный код языка. Используйте uz, rus или eng.",
         "language_usage": "Сменить язык: /lang uz, /lang rus или /lang eng",
         "welcome": "Добро пожаловать в Follow Buyurtma.",
+        "banned": "Ваш аккаунт заблокирован. Обратитесь к администратору за помощью.",
         "join_required": "Чтобы продолжить, подпишитесь на каналы/группы:\n{channels}\n\nПосле подписки нажмите «Проверить подписку».",
         "not_subscribed": "Вы ещё не подписались на все каналы/группы.",
         "check_failed": "Не удалось проверить подписку. Убедитесь, что бот добавлен в канал/группу, и повторите попытку.",
@@ -81,6 +83,7 @@ TEXTS = {
         "invalid_language": "Invalid language code. Use uz, rus, or eng.",
         "language_usage": "Change language: /lang uz, /lang rus, or /lang eng",
         "welcome": "Welcome to Follow Buyurtma.",
+        "banned": "Your account is blocked. Please contact an administrator for help.",
         "join_required": "Subscribe to these channels/groups to continue:\n{channels}\n\nThen press “Check subscription”.",
         "not_subscribed": "You have not subscribed to all required channels/groups yet.",
         "check_failed": "Could not verify subscription. Ensure the bot is added to the channel/group and try again.",
@@ -151,6 +154,24 @@ def build_bot(settings: Settings, repository: Repository):
 
     def localized(lang: str, key: str, **values: object) -> str:
         return TEXTS.get(lang, TEXTS["uz"])[key].format(**values)
+
+    async def activity_middleware(handler, event, data):
+        user = getattr(event, "from_user", None)
+        record_activity = getattr(repository, "record_activity", None)
+        if user and callable(record_activity) and not getattr(event, "successful_payment", None):
+            try:
+                activity = record_activity(user.id, user.username, user.first_name)
+            except (ValueError, httpx.HTTPError):
+                logger.exception("Could not record activity for user %s", user.id)
+                await event.answer(localized("uz", "generic_error"))
+                return None
+            if activity.get("active") is False:
+                lang = activity.get("language", "uz")
+                await event.answer(localized(lang, "banned"))
+                return None
+        return await handler(event, data)
+
+    router.message.outer_middleware(activity_middleware)
 
     def subscription_channels() -> tuple[list[str], list[str]]:
         required = list(settings.required_channels)
@@ -334,6 +355,24 @@ def build_bot(settings: Settings, repository: Repository):
 
     @router.pre_checkout_query()
     async def pre_checkout(query: PreCheckoutQuery) -> None:
+        user = query.from_user
+        record_activity = getattr(repository, "record_activity", None)
+        if callable(record_activity):
+            try:
+                activity = record_activity(user.id, user.username, user.first_name)
+            except (ValueError, httpx.HTTPError):
+                logger.exception("Could not check payment eligibility for user %s", user.id)
+                await query.answer(
+                    ok=False,
+                    error_message=localized("uz", "generic_error"),
+                )
+                return
+            if activity.get("active") is False:
+                await query.answer(
+                    ok=False,
+                    error_message=localized(activity.get("language", "uz"), "banned"),
+                )
+                return
         await query.answer(ok=True)
 
     @router.message(F.successful_payment)

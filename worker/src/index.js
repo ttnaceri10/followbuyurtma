@@ -67,13 +67,19 @@ function requireApiSecret(request, env) {
 }
 
 const ROLE_PERMISSIONS = [
+  "dashboard.view",
   "orders.manage",
   "payments.refund",
   "contests.manage",
   "roles.manage",
   "subscriptions.manage",
+  "users.manage",
+  "coins.manage",
+  "events.manage",
+  "promocodes.manage",
 ];
 const CONTEST_STATUSES = ["draft", "active", "completed", "cancelled"];
+const PROMO_REWARD_TYPES = ["upcoins", "discount_percent", "gift"];
 
 function authError(message, status) {
   const error = new Error(message);
@@ -102,6 +108,10 @@ async function getMiniAppAdmin(request, env, db) {
   } catch (error) {
     throw authError(error.message, 401);
   }
+  await ensureUser(db, user);
+  if (await isUserBanned(db, user.id)) {
+    throw authError("Foydalanuvchi bloklangan", 403);
+  }
   const administrator = await db.prepare(
     "SELECT role FROM administrators WHERE telegram_id = ?",
   ).bind(user.id).first();
@@ -115,7 +125,9 @@ async function requireMiniAppPermission(request, env, db, permission) {
   try {
     access = await getMiniAppAdmin(request, env, db);
   } catch (error) {
-    if (error.status === 401) return { response: json({ error: error.message }, 401) };
+    if (error.status === 401 || error.status === 403) {
+      return { response: json({ error: error.message }, error.status) };
+    }
     console.error("Mini App admin authorization failed", error);
     return { response: json({ error: "Admin vakolatini aniqlab bo'lmadi" }, 500) };
   }
@@ -198,6 +210,64 @@ function parseSubscriptionInput(body) {
   return { chatUsername, subscriptionType };
 }
 
+function parseEventInput(body) {
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const description = typeof body.description === "string" ? body.description.trim() : "";
+  const status = body.status || "draft";
+  if (!title || title.length > 120 || description.length > 4000) {
+    throw authError("Tadbir nomi yoki tavsifi noto'g'ri", 400);
+  }
+  if (!CONTEST_STATUSES.includes(status)) {
+    throw authError("Tadbir holati noto'g'ri", 400);
+  }
+  const parseDate = value => {
+    if (!value) return null;
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) throw authError("Sana formati noto'g'ri", 400);
+    return date.toISOString();
+  };
+  const startsAt = parseDate(body.starts_at);
+  const endsAt = parseDate(body.ends_at);
+  if (startsAt && endsAt && new Date(endsAt) < new Date(startsAt)) {
+    throw authError("Tugash sanasi boshlanish sanasidan oldin bo'lmasligi kerak", 400);
+  }
+  return { title, description, status, startsAt, endsAt };
+}
+
+function parsePromoInput(body) {
+  const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
+  const rewardType = body.reward_type;
+  const status = body.status || "active";
+  const rewardValue = Number(body.reward_value);
+  const giftDescription = typeof body.gift_description === "string"
+    ? body.gift_description.trim()
+    : "";
+  if (!/^[A-Z0-9_-]{3,32}$/.test(code)) {
+    throw authError("Promokod 3-32 ta harf, raqam, _ yoki - dan iborat bo'lishi kerak", 400);
+  }
+  if (!PROMO_REWARD_TYPES.includes(rewardType) || !["active", "disabled"].includes(status)) {
+    throw authError("Promokod turi yoki holati noto'g'ri", 400);
+  }
+  if (rewardType === "upcoins" &&
+      (!Number.isSafeInteger(rewardValue) || rewardValue < 1 || rewardValue > 1_000_000_000)) {
+    throw authError("UPcoin miqdori musbat butun son bo'lishi kerak", 400);
+  }
+  if (rewardType === "discount_percent" &&
+      (!Number.isInteger(rewardValue) || rewardValue < 1 || rewardValue > 100)) {
+    throw authError("Chegirma 1-100 foiz oralig'ida bo'lishi kerak", 400);
+  }
+  if (rewardType === "gift" && (!giftDescription || giftDescription.length > 200)) {
+    throw authError("Sovg'a tavsifini 1-200 belgi oralig'ida kiriting", 400);
+  }
+  return {
+    code,
+    rewardType,
+    rewardValue: rewardType === "gift" ? null : rewardValue,
+    giftDescription: rewardType === "gift" ? giftDescription : null,
+    status,
+  };
+}
+
 async function isTelegramMember(chatUsername, telegramId, botToken) {
   const endpoint = new URL(`https://api.telegram.org/bot${botToken}/getChatMember`);
   endpoint.searchParams.set("chat_id", chatUsername);
@@ -263,16 +333,36 @@ function publicOrderId() {
 async function ensureUser(db, user) {
   await db.batch([
     db.prepare(`
-      INSERT INTO users (telegram_id, username, first_name)
-      VALUES (?, ?, ?)
+      INSERT INTO users (telegram_id, username, first_name, nickname)
+      VALUES (?, ?, ?, ?)
       ON CONFLICT(telegram_id) DO UPDATE SET
         username=COALESCE(excluded.username, users.username),
-        first_name=COALESCE(excluded.first_name, users.first_name)
-    `).bind(user.id, user.username || null, user.first_name || null),
+        first_name=COALESCE(excluded.first_name, users.first_name),
+        nickname=COALESCE(users.nickname, excluded.nickname)
+    `).bind(user.id, user.username || null, user.first_name || null, user.first_name || null),
     db.prepare(
       "INSERT OR IGNORE INTO wallets (telegram_id, balance) VALUES (?, 0)",
     ).bind(user.id),
+    db.prepare(`
+      UPDATE users SET id = COALESCE(id, rowid),
+        last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      WHERE telegram_id = ?
+    `).bind(user.id),
   ]);
+}
+
+async function isUserBanned(db, telegramId) {
+  const user = await db.prepare(
+    "SELECT status FROM users WHERE telegram_id = ?",
+  ).bind(telegramId).first();
+  return user?.status === "banned";
+}
+
+async function touchUser(db, telegramId) {
+  await db.prepare(`
+    UPDATE users SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+    WHERE telegram_id = ? AND status = 'active'
+  `).bind(telegramId).run();
 }
 
 async function handleRequest(request, env) {
@@ -314,9 +404,38 @@ async function handleRequest(request, env) {
       requireApiSecret(request, env);
       const body = await request.json();
       await ensureUser(db, body);
+      if (await isUserBanned(db, body.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
       return json({ ok: true });
     } catch (error) {
       return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+    }
+  }
+
+  const botActivityMatch = path.match(/^\/api\/users\/(\d+)\/activity$/);
+  if (botActivityMatch && request.method === "POST") {
+    try {
+      requireApiSecret(request, env);
+      const telegramId = Number(botActivityMatch[1]);
+      if (!Number.isSafeInteger(telegramId) || telegramId < 1) {
+        return json({ error: "Telegram ID noto'g'ri" }, 400);
+      }
+      const body = await request.json();
+      await ensureUser(db, {
+        id: telegramId,
+        username: typeof body.username === "string" ? body.username : null,
+        first_name: typeof body.first_name === "string" ? body.first_name : null,
+      });
+      if (await isUserBanned(db, telegramId)) {
+        const user = await db.prepare(
+          "SELECT language FROM users WHERE telegram_id = ?",
+        ).bind(telegramId).first();
+        return json({ active: false, language: user?.language || "uz" });
+      }
+      return json({ active: true });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 500);
     }
   }
 
@@ -324,9 +443,12 @@ async function handleRequest(request, env) {
   if (languageMatch && request.method === "GET") {
     try {
       requireApiSecret(request, env);
+      const telegramId = Number(languageMatch[1]);
+      if (await isUserBanned(db, telegramId)) return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      await touchUser(db, telegramId);
       const row = await db.prepare(
         "SELECT language FROM users WHERE telegram_id = ?",
-      ).bind(Number(languageMatch[1])).first();
+      ).bind(telegramId).first();
       return json({ language: row?.language || null });
     } catch (error) {
       return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
@@ -336,14 +458,17 @@ async function handleRequest(request, env) {
   if (languageMatch && request.method === "POST") {
     try {
       requireApiSecret(request, env);
+      const telegramId = Number(languageMatch[1]);
+      if (await isUserBanned(db, telegramId)) return json({ error: "Foydalanuvchi bloklangan" }, 403);
       const body = await request.json();
       if (!["uz", "rus", "eng"].includes(body.language)) {
         return json({ error: "Noto'g'ri til kodi" }, 400);
       }
       const result = await db.prepare(
         "UPDATE users SET language = ? WHERE telegram_id = ?",
-      ).bind(body.language, Number(languageMatch[1])).run();
+      ).bind(body.language, telegramId).run();
       if (result.meta.changes !== 1) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      await touchUser(db, telegramId);
       return json({ ok: true });
     } catch (error) {
       return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
@@ -355,6 +480,8 @@ async function handleRequest(request, env) {
     try {
       requireApiSecret(request, env);
       const telegramId = Number(botBalanceMatch[1]);
+      if (await isUserBanned(db, telegramId)) return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      await touchUser(db, telegramId);
       const row = await db.prepare(
         "SELECT balance FROM wallets WHERE telegram_id = ?",
       ).bind(telegramId).first();
@@ -369,6 +496,8 @@ async function handleRequest(request, env) {
     try {
       requireApiSecret(request, env);
       const telegramId = Number(botOrdersMatch[1]);
+      if (await isUserBanned(db, telegramId)) return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      await touchUser(db, telegramId);
       const result = await db.prepare(`
         SELECT id, public_id, total_subscribers, completed_subscribers,
                total_upcoins, status, created_at, completed_at
@@ -395,12 +524,14 @@ async function handleRequest(request, env) {
         request.headers.get("X-Telegram-Init-Data") || "",
         env.BOT_TOKEN,
       );
+      await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) return json({ error: "Foydalanuvchi bloklangan" }, 403);
       const row = await db.prepare(
         "SELECT balance FROM wallets WHERE telegram_id = ?",
       ).bind(user.id).first();
       return json({ balance: row?.balance || 0 });
     } catch (error) {
-      return json({ error: error.message }, 401);
+      return json({ error: error.message }, error.status || 401);
     }
   }
 
@@ -416,9 +547,13 @@ async function handleRequest(request, env) {
     }
     try {
       await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
       const profile = await db.prepare(`
-        SELECT users.telegram_id, users.username, users.first_name, users.language,
-               users.registered_at, COALESCE(wallets.balance, 0) AS balance
+        SELECT users.id, users.telegram_id, users.username, users.first_name, users.language,
+               users.status, users.registered_at, users.last_seen_at,
+               COALESCE(wallets.balance, 0) AS balance
         FROM users
         LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
         WHERE users.telegram_id = ?
@@ -444,8 +579,9 @@ async function handleRequest(request, env) {
   }
 
   if (path === "/api/me/subscriptions" && request.method === "GET") {
+    let user;
     try {
-      await verifyTelegramInitData(
+      user = await verifyTelegramInitData(
         request.headers.get("X-Telegram-Init-Data") || "",
         env.BOT_TOKEN,
       );
@@ -453,6 +589,10 @@ async function handleRequest(request, env) {
       return json({ error: error.message }, 401);
     }
     try {
+      await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
       const result = await db.prepare(`
         SELECT chat_username, subscription_type
         FROM subscription_channels ORDER BY id
@@ -475,6 +615,10 @@ async function handleRequest(request, env) {
       return json({ error: error.message }, 401);
     }
     try {
+      await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
       const missingChannels = await checkRequiredSubscriptions(db, user.id, env.BOT_TOKEN);
       return json({ subscribed: missingChannels.length === 0, missing_channels: missingChannels });
     } catch (error) {
@@ -492,6 +636,9 @@ async function handleRequest(request, env) {
         env.BOT_TOKEN,
       );
       await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
       const result = await db.prepare(`
         SELECT id, public_id, total_subscribers, completed_subscribers,
                total_upcoins, status, created_at, completed_at
@@ -521,6 +668,10 @@ async function handleRequest(request, env) {
       );
     } catch (error) {
       return json({ error: error.message }, 401);
+    }
+    await ensureUser(db, user);
+    if (await isUserBanned(db, user.id)) {
+      return json({ error: "Foydalanuvchi bloklangan" }, 403);
     }
     try {
       const missingChannels = await checkRequiredSubscriptions(db, user.id, env.BOT_TOKEN);
@@ -554,7 +705,6 @@ async function handleRequest(request, env) {
         return json({ error: "Obunachilar soni va UPcoin musbat butun son bo'lishi kerak" }, 400);
       }
 
-      await ensureUser(db, user);
       const publicId = publicOrderId();
       const now = new Date().toISOString();
       const results = await db.batch([
@@ -598,6 +748,10 @@ async function handleRequest(request, env) {
         request.headers.get("X-Telegram-Init-Data") || "",
         env.BOT_TOKEN,
       );
+      await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
       const orderId = Number(orderMatch[1]);
       const order = await db.prepare(
         "SELECT * FROM orders WHERE id = ? AND telegram_id = ?",
@@ -622,7 +776,36 @@ async function handleRequest(request, env) {
         subscribers: subscribers.results,
       });
     } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+  }
+
+  if (path === "/api/me/events" && request.method === "GET") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+    } catch (error) {
       return json({ error: error.message }, 401);
+    }
+    try {
+      await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
+      const now = new Date().toISOString();
+      const result = await db.prepare(`
+        SELECT id, title, description, starts_at, ends_at, created_at
+        FROM events
+        WHERE status = 'active' AND (ends_at IS NULL OR ends_at >= ?)
+        ORDER BY CASE WHEN starts_at IS NULL THEN 0 ELSE 1 END, starts_at, id DESC
+      `).bind(now).all();
+      return json({ events: result.results });
+    } catch (error) {
+      console.error("Event list query failed", error);
+      return json({ error: "Tadbirlarni olib bo'lmadi" }, 500);
     }
   }
 
@@ -637,6 +820,10 @@ async function handleRequest(request, env) {
       return json({ error: error.message }, 401);
     }
     try {
+      await ensureUser(db, user);
+      if (await isUserBanned(db, user.id)) {
+        return json({ error: "Foydalanuvchi bloklangan" }, 403);
+      }
       const now = new Date().toISOString();
       const result = await db.prepare(`
         SELECT contests.*,
@@ -678,6 +865,10 @@ async function handleRequest(request, env) {
     } catch (error) {
       return json({ error: error.message }, 401);
     }
+    await ensureUser(db, user);
+    if (await isUserBanned(db, user.id)) {
+      return json({ error: "Foydalanuvchi bloklangan" }, 403);
+    }
     const contest = await db.prepare(`
       SELECT id, starts_at, ends_at
       FROM contests
@@ -716,7 +907,6 @@ async function handleRequest(request, env) {
     }
 
     try {
-      await ensureUser(db, user);
       const result = await db.prepare(`
         INSERT OR IGNORE INTO contest_participants (contest_id, telegram_id)
         VALUES (?, ?)
@@ -733,17 +923,39 @@ async function handleRequest(request, env) {
     try {
       access = await getMiniAppAdmin(request, env, db);
     } catch (error) {
-      if (error.status === 401) return json({ error: error.message }, 401);
+      if (error.status === 401 || error.status === 403) {
+        return json({ error: error.message }, error.status);
+      }
       console.error("Admin authorization failed", error);
       return json({ error: "Admin vakolatini aniqlab bo'lmadi" }, 500);
     }
     if (!access.administrator) return json({ error: "Administrator huquqi yo'q" }, 403);
+    if (!requirePermission(access, "dashboard.view")) {
+      return json({ error: "Dashboard ko'rish ruxsati yo'q" }, 403);
+    }
 
     try {
-      const [users, orders, payments, recentOrders] = await Promise.all([
+      const [users, onlineUsers, orders, events, contests, stars, userChart, recentOrders] = await Promise.all([
         db.prepare("SELECT COUNT(*) AS total FROM users").first(),
+        db.prepare(`
+          SELECT COUNT(*) AS total FROM users
+          WHERE status = 'active'
+            AND last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes')
+        `).first(),
         db.prepare("SELECT COUNT(*) AS total FROM orders").first(),
-        db.prepare("SELECT COUNT(*) AS total FROM payments").first(),
+        db.prepare("SELECT COUNT(*) AS total FROM events").first(),
+        db.prepare("SELECT COUNT(*) AS total FROM contests").first(),
+        db.prepare(`
+          SELECT COALESCE(SUM(stars), 0) AS total
+          FROM payments WHERE status = 'completed' AND refunded = 0
+        `).first(),
+        db.prepare(`
+          SELECT date(registered_at) AS day, COUNT(*) AS total
+          FROM users
+          WHERE registered_at >= date('now', '-29 days')
+          GROUP BY date(registered_at)
+          ORDER BY day
+        `).all(),
         db.prepare(`
           SELECT orders.id, orders.public_id, orders.telegram_id, orders.total_subscribers,
                  orders.completed_subscribers, orders.total_upcoins, orders.status,
@@ -759,14 +971,178 @@ async function handleRequest(request, env) {
         permissions: access.permissions,
         totals: {
           users: users.total,
+          online_users: onlineUsers.total,
           orders: orders.total,
-          payments: payments.total,
+          events: events.total,
+          contests: contests.total,
+          stars: stars.total,
         },
+        user_chart: userChart.results,
         orders: requirePermission(access, "orders.manage") ? recentOrders.results : [],
       });
     } catch (error) {
       console.error("Admin overview query failed", error);
       return json({ error: "Admin ma'lumotlarini olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/users" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(request, env, db, "users.manage");
+    if (authorization.response) return authorization.response;
+    const query = (url.searchParams.get("q") || "").trim().slice(0, 100);
+    const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit")) || 50));
+    const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
+    const like = `%${query}%`;
+    try {
+      const [total, result] = await Promise.all([
+        db.prepare(`
+          SELECT COUNT(*) AS total FROM users
+          WHERE ? = '' OR nickname LIKE ? OR first_name LIKE ? OR username LIKE ?
+             OR CAST(telegram_id AS TEXT) LIKE ? OR CAST(id AS TEXT) LIKE ?
+        `).bind(query, like, like, like, like, like).first(),
+        db.prepare(`
+          SELECT users.id, COALESCE(users.nickname, users.first_name) AS nickname, users.username,
+                 users.telegram_id, COALESCE(administrators.role, 'user') AS role,
+                 users.status, COALESCE(wallets.balance, 0) AS balance,
+                 users.registered_at, users.last_seen_at
+          FROM users
+          LEFT JOIN administrators ON administrators.telegram_id = users.telegram_id
+          LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
+          WHERE ? = '' OR users.nickname LIKE ? OR users.first_name LIKE ? OR users.username LIKE ?
+             OR CAST(users.telegram_id AS TEXT) LIKE ? OR CAST(users.id AS TEXT) LIKE ?
+          ORDER BY users.id DESC
+          LIMIT ? OFFSET ?
+        `).bind(query, like, like, like, like, like, limit, offset).all(),
+      ]);
+      return json({ users: result.results, total: total.total, limit, offset });
+    } catch (error) {
+      console.error("Admin user list failed", error);
+      return json({ error: "Foydalanuvchilarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/users" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "users.manage");
+    if (authorization.response) return authorization.response;
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const telegramId = Number(body.telegram_id);
+    const nickname = typeof body.nickname === "string" ? body.nickname.trim() : "";
+    const rawUsername = typeof body.username === "string" ? body.username.trim() : "";
+    const username = rawUsername.startsWith("@") ? rawUsername.slice(1) : rawUsername;
+    if (!Number.isSafeInteger(telegramId) || telegramId < 1 ||
+        !nickname || nickname.length > 64 ||
+        (username && !/^[A-Za-z0-9_]{5,32}$/.test(username))) {
+      return json({ error: "Telegram ID, nickname yoki username noto'g'ri" }, 400);
+    }
+    try {
+      const existing = await db.prepare(
+        "SELECT 1 FROM users WHERE telegram_id = ?",
+      ).bind(telegramId).first();
+      if (existing) return json({ error: "Bu Telegram ID allaqachon mavjud" }, 409);
+      await db.batch([
+        db.prepare(`
+          INSERT INTO users (telegram_id, username, first_name, nickname)
+          VALUES (?, ?, ?, ?)
+        `).bind(telegramId, username || null, nickname, nickname),
+        db.prepare(
+          "INSERT INTO wallets (telegram_id, balance) VALUES (?, 0)",
+        ).bind(telegramId),
+        db.prepare(
+          "UPDATE users SET id = rowid WHERE telegram_id = ?",
+        ).bind(telegramId),
+      ]);
+      return json({ ok: true }, 201);
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE")) {
+        return json({ error: "Bu Telegram ID allaqachon mavjud" }, 409);
+      }
+      console.error("Admin user creation failed", error);
+      return json({ error: "Foydalanuvchini qo'shib bo'lmadi" }, 500);
+    }
+  }
+
+  const adminUserMatch = path.match(/^\/api\/admin\/me\/users\/(\d+)$/);
+  if (adminUserMatch && request.method === "PUT") {
+    const authorization = await requireMiniAppPermission(request, env, db, "users.manage");
+    if (authorization.response) return authorization.response;
+    const telegramId = Number(adminUserMatch[1]);
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const nickname = typeof body.nickname === "string" ? body.nickname.trim() : "";
+    const rawUsername = typeof body.username === "string" ? body.username.trim() : "";
+    const username = rawUsername.startsWith("@") ? rawUsername.slice(1) : rawUsername;
+    if (!nickname || nickname.length > 64 ||
+        (username && !/^[A-Za-z0-9_]{5,32}$/.test(username)) ||
+        !["active", "banned"].includes(body.status)) {
+      return json({ error: "Nickname, username yoki user holati noto'g'ri" }, 400);
+    }
+    try {
+      const administrator = await db.prepare(
+        "SELECT role FROM administrators WHERE telegram_id = ?",
+      ).bind(telegramId).first();
+      if (administrator?.role === "super_admin" && body.status !== "active") {
+        return json({ error: "Super adminni bloklash mumkin emas" }, 409);
+      }
+      const result = await db.prepare(`
+        UPDATE users SET nickname = ?, username = ?, status = ?
+        WHERE telegram_id = ?
+      `).bind(nickname, username || null, body.status, telegramId).run();
+      if (result.meta.changes !== 1) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin user update failed", error);
+      return json({ error: "Foydalanuvchini yangilab bo'lmadi" }, 500);
+    }
+  }
+
+  const adminCoinsMatch = path.match(/^\/api\/admin\/me\/users\/(\d+)\/upcoins$/);
+  if (adminCoinsMatch && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const amount = Number(body.amount);
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
+      return json({ error: "UPcoin miqdori 1 va 1 milliard oralig'idagi butun son bo'lishi kerak" }, 400);
+    }
+    const telegramId = Number(adminCoinsMatch[1]);
+    const reference = `admin_grant:${crypto.randomUUID()}`;
+    try {
+      const user = await db.prepare(
+        "SELECT 1 FROM users WHERE telegram_id = ?",
+      ).bind(telegramId).first();
+      if (!user) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      const result = await db.batch([
+        db.prepare(`
+          UPDATE wallets SET balance = balance + ?, updated_at = ?
+          WHERE telegram_id = ?
+        `).bind(amount, new Date().toISOString(), telegramId),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT ?, ?, 'admin_grant', ?
+          WHERE EXISTS (SELECT 1 FROM wallets WHERE telegram_id = ?)
+        `).bind(telegramId, amount, reference, telegramId),
+      ]);
+      if (result[0].meta.changes !== 1) {
+        return json({ error: "Foydalanuvchi balansi topilmadi" }, 404);
+      }
+      return json({ ok: true, amount });
+    } catch (error) {
+      console.error("Admin UPcoin transfer failed", error);
+      return json({ error: "UPcoin yuborilmadi" }, 500);
     }
   }
 
@@ -776,7 +1152,9 @@ async function handleRequest(request, env) {
     try {
       access = await getMiniAppAdmin(request, env, db);
     } catch (error) {
-      if (error.status === 401) return json({ error: error.message }, 401);
+      if (error.status === 401 || error.status === 403) {
+        return json({ error: error.message }, error.status);
+      }
       console.error("Admin order authorization failed", error);
       return json({ error: "Admin vakolatini aniqlab bo'lmadi" }, 500);
     }
@@ -953,6 +1331,196 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/admin/me/events" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(request, env, db, "events.manage");
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await db.prepare(`
+        SELECT id, title, description, starts_at, ends_at, status, created_at, updated_at
+        FROM events ORDER BY created_at DESC
+      `).all();
+      return json({ events: result.results });
+    } catch (error) {
+      console.error("Admin event list failed", error);
+      return json({ error: "Tadbirlarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/events" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "events.manage");
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parseEventInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    const id = crypto.randomUUID();
+    try {
+      await db.prepare(`
+        INSERT INTO events (id, title, description, starts_at, ends_at, status, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        id,
+        input.title,
+        input.description,
+        input.startsAt,
+        input.endsAt,
+        input.status,
+        authorization.access.user.id,
+      ).run();
+      return json({ id }, 201);
+    } catch (error) {
+      console.error("Admin event creation failed", error);
+      return json({ error: "Tadbirni yaratib bo'lmadi" }, 500);
+    }
+  }
+
+  const adminEventMatch = path.match(/^\/api\/admin\/me\/events\/([0-9a-f-]{36})$/i);
+  if (adminEventMatch && request.method === "PUT") {
+    const authorization = await requireMiniAppPermission(request, env, db, "events.manage");
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parseEventInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    try {
+      const result = await db.prepare(`
+        UPDATE events
+        SET title=?, description=?, starts_at=?, ends_at=?, status=?, updated_at=?
+        WHERE id=?
+      `).bind(
+        input.title,
+        input.description,
+        input.startsAt,
+        input.endsAt,
+        input.status,
+        new Date().toISOString(),
+        adminEventMatch[1],
+      ).run();
+      if (result.meta.changes !== 1) return json({ error: "Tadbir topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin event update failed", error);
+      return json({ error: "Tadbirni yangilab bo'lmadi" }, 500);
+    }
+  }
+
+  if (adminEventMatch && request.method === "DELETE") {
+    const authorization = await requireMiniAppPermission(request, env, db, "events.manage");
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await db.prepare("DELETE FROM events WHERE id = ?")
+        .bind(adminEventMatch[1]).run();
+      if (result.meta.changes !== 1) return json({ error: "Tadbir topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin event deletion failed", error);
+      return json({ error: "Tadbirni o'chirib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/promocodes" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(request, env, db, "promocodes.manage");
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await db.prepare(`
+        SELECT id, code, reward_type, reward_value, gift_description,
+               status, created_at, updated_at
+        FROM promo_codes ORDER BY created_at DESC
+      `).all();
+      return json({ promocodes: result.results });
+    } catch (error) {
+      console.error("Admin promocode list failed", error);
+      return json({ error: "Promokodlarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/promocodes" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "promocodes.manage");
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parsePromoInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    const id = crypto.randomUUID();
+    try {
+      await db.prepare(`
+        INSERT INTO promo_codes
+          (id, code, reward_type, reward_value, gift_description, status, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        id,
+        input.code,
+        input.rewardType,
+        input.rewardValue,
+        input.giftDescription,
+        input.status,
+        authorization.access.user.id,
+      ).run();
+      return json({ id }, 201);
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE")) {
+        return json({ error: "Bu promokod allaqachon mavjud" }, 409);
+      }
+      console.error("Admin promocode creation failed", error);
+      return json({ error: "Promokodni yaratib bo'lmadi" }, 500);
+    }
+  }
+
+  const adminPromoMatch = path.match(/^\/api\/admin\/me\/promocodes\/([0-9a-f-]{36})$/i);
+  if (adminPromoMatch && request.method === "PUT") {
+    const authorization = await requireMiniAppPermission(request, env, db, "promocodes.manage");
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parsePromoInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    try {
+      const result = await db.prepare(`
+        UPDATE promo_codes SET code=?, reward_type=?, reward_value=?,
+          gift_description=?, status=?, updated_at=?
+        WHERE id=?
+      `).bind(
+        input.code,
+        input.rewardType,
+        input.rewardValue,
+        input.giftDescription,
+        input.status,
+        new Date().toISOString(),
+        adminPromoMatch[1],
+      ).run();
+      if (result.meta.changes !== 1) return json({ error: "Promokod topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE")) {
+        return json({ error: "Bu promokod allaqachon mavjud" }, 409);
+      }
+      console.error("Admin promocode update failed", error);
+      return json({ error: "Promokodni yangilab bo'lmadi" }, 500);
+    }
+  }
+
+  if (adminPromoMatch && request.method === "DELETE") {
+    const authorization = await requireMiniAppPermission(request, env, db, "promocodes.manage");
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await db.prepare("DELETE FROM promo_codes WHERE id = ?")
+        .bind(adminPromoMatch[1]).run();
+      if (result.meta.changes !== 1) return json({ error: "Promokod topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin promocode deletion failed", error);
+      return json({ error: "Promokodni o'chirib bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/admin/me/subscriptions" && request.method === "GET") {
     const authorization = await requireMiniAppPermission(
       request, env, db, "subscriptions.manage",
@@ -1050,7 +1618,7 @@ async function handleRequest(request, env) {
         db.prepare("SELECT name, permissions_json FROM roles ORDER BY name").all(),
         db.prepare(`
           SELECT administrators.telegram_id, administrators.role,
-                 users.username, users.first_name
+                 users.username, COALESCE(users.nickname, users.first_name) AS first_name
           FROM administrators
           LEFT JOIN users ON users.telegram_id = administrators.telegram_id
           ORDER BY administrators.telegram_id

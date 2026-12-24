@@ -37,6 +37,18 @@ class D1Client:
             json={"id": telegram_id, "username": username, "first_name": first_name},
         )
 
+    def record_activity(
+        self,
+        telegram_id: int,
+        username: str | None,
+        first_name: str | None,
+    ) -> dict:
+        return self._request(
+            "POST",
+            f"/api/users/{telegram_id}/activity",
+            json={"username": username, "first_name": first_name},
+        )
+
     def get_balance(self, telegram_id: int) -> int:
         return self._request("GET", f"/api/users/{telegram_id}/balance")["balance"]
 
