@@ -2,7 +2,8 @@ const tg = window.Telegram?.WebApp;
 tg?.ready();
 tg?.expand();
 
-const initData = tg?.initData || "";
+const launchParams = new URLSearchParams(window.location.hash.slice(1));
+const initData = tg?.initData || launchParams.get("tgWebAppData") || "";
 const page = document.getElementById("page");
 const pageTitle = document.getElementById("pageTitle");
 const navItems = [...document.querySelectorAll(".nav-item[data-tab]")];

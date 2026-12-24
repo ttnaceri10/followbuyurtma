@@ -656,7 +656,7 @@ async function handleRequest(request, env) {
   if (path.startsWith("/miniapp/") || path === "/miniapp") {
     const assetUrl = new URL(request.url);
     assetUrl.pathname = path === "/miniapp" || path === "/miniapp/"
-      ? "/index.html"
+      ? "/"
       : path.replace(/^\/miniapp/, "");
     return env.ASSETS.fetch(new Request(assetUrl, request));
   }
