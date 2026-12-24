@@ -29,6 +29,14 @@ Copy-Item .env.example .env
 
 `.env` ichiga `BOT_TOKEN`, `BOT_USERNAME`, `WEBHOOK_URL`, `API_SECRET` va `ADMIN_IDS` qiymatlarini yozing.
 
+Cloudflare konfiguratsiyasi mavjud bo'lsa botni polling rejimida ishga tushirish:
+
+```powershell
+python -m app.run_bot
+```
+
+Polling jarayoni uzluksiz ishlashi uchun server/VPS jarayon menejeri (masalan, systemd yoki Docker restart policy) ostida saqlang.
+
 Ishga tushirish:
 
 ```powershell
