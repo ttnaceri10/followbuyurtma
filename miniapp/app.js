@@ -26,6 +26,7 @@ const tabTitles = {
   create: "Buyurtma berish",
   history: "Buyurtmalar tarixi",
   profile: "Profil",
+  games: "O‘yinlar",
   admin: "Admin Panel",
 };
 const languageNames = { uz: "O‘zbekcha", rus: "Русский", eng: "English" };
@@ -41,11 +42,14 @@ let allOrders = [];
 let marketOrders = [];
 let contests = [];
 let events = [];
+let games = [];
 let globalSubscriptions = [];
+let subscriptionsConfirmedFor = "";
 let subscriptionMessage = "";
 let subscriptionMessageIsError = false;
 let profile = null;
 let referralData = null;
+let promoData = { redemptions: [], pending_discount: null };
 let loadError = "";
 let notice = "";
 let adminData = null;
@@ -58,6 +62,7 @@ let adminUserTotal = 0;
 let adminUserQuery = "";
 let adminUserOffset = 0;
 let adminPromoCodes = [];
+let adminGames = [];
 let adminSubscriptions = null;
 let adminRoles = null;
 let adminOrders = [];
@@ -94,7 +99,11 @@ async function api(path, options = {}) {
     data = {};
   }
   if (!response.ok) {
-    throw new Error(data.error || data.detail || `Server xatosi (${response.status})`);
+    const error = new Error(
+      data.error || data.detail || `Server xatosi (${response.status})`,
+    );
+    error.status = response.status;
+    throw error;
   }
   return data;
 }
@@ -217,9 +226,11 @@ function renderContestCards() {
 
 function renderGlobalSubscriptions(includeOptional) {
   const required = globalSubscriptions.filter(channel => channel.subscription_type === "required");
+  const requiredKey = required.map(channel => channel.chat_username).sort().join("|");
   const optional = includeOptional
     ? globalSubscriptions.filter(channel => channel.subscription_type === "optional")
     : [];
+  if (required.length && subscriptionsConfirmedFor === requiredKey) return "";
   if (!required.length && !optional.length) return "";
   const channelLinks = channels => channels.map(channel => `
     <a href="https://t.me/${encodeURIComponent(channel.chat_username.slice(1))}"
@@ -277,9 +288,38 @@ function renderOrderList(orders, emptyMessage, filter = "") {
             <span>Har obuna: ${Number(order.per_subscriber_upcoins)} UPcoin</span>
           </div>
         ` : ""}
+        ${["pending", "processing"].includes(order.status) ? `
+          <div class="order-management" data-order-management>
+            <form class="order-extend-form form-card">
+              <label class="field"><span>Buyurtmani cho'zish (qo'shimcha obunachilar)</span>
+                <input name="subscribers" type="number" min="1" step="1" required>
+              </label>
+              <button class="secondary-button" type="submit">Buyurtmani kengaytirish</button>
+              <div class="form-message" aria-live="polite"></div>
+            </form>
+            <form class="order-penalty-form form-card">
+              <label class="check-row">
+                <input name="penalty_enabled" type="checkbox">
+                <span>Chiqib ketish jarimasini yoqish</span>
+              </label>
+              <label class="field"><span>Jarima (%)</span>
+                <input name="penalty_percent" type="number" min="100" max="500" value="120" step="1" required>
+              </label>
+              <label class="field"><span>Qaytarilgan UPcoin</span>
+                <select name="penalty_destination">
+                  <option value="extend">Buyurtmani kengaytirish</option>
+                  <option value="owner">Mening balansimga qaytarish</option>
+                </select>
+              </label>
+              <button class="secondary-button" type="submit">Jarima sozlamalarini saqlash</button>
+              <button class="secondary-button" type="button" data-check-memberships>Obunalarni qayta tekshirish</button>
+              <div class="form-message" aria-live="polite"></div>
+            </form>
+          </div>
+        ` : ""}
         <div class="table-wrap">
           <table>
-            <thead><tr><th>№</th><th>Telegram Name</th><th>Telegram ID</th><th>Obuna vaqti</th><th>Tekshiruv</th></tr></thead>
+            <thead><tr><th>№</th><th>Telegram username</th><th>Telegram ID</th><th>Obuna vaqti</th><th>Tekshiruv</th></tr></thead>
             <tbody><tr><td colspan="5">Yuklanmoqda...</td></tr></tbody>
           </table>
         </div>
@@ -395,7 +435,7 @@ function renderCreateOrder() {
         <span>Har bir obunachi uchun UPcoin</span>
         <input name="per_subscriber_upcoins" type="number" min="1" step="1" inputmode="numeric" placeholder="Masalan, 2" required>
       </label>
-      <p class="total-box">Jami: <strong id="orderTotal">0</strong> UPcoin</p>
+      <p class="total-box">To‘lanadi: <strong id="orderTotal">0</strong> UPcoin <span id="orderDiscount"></span></p>
       <p class="form-hint">Bot tekshiruvi uchun reklama qilinadigan kanalda admin bo‘lishi kerak. Buyurtma @FollowBuyurtmalar kanalida ham e’lon qilinadi.</p>
       <p class="form-hint">Buyurtma joylanganda UPcoin balansdan yechiladi; haqiqiy obunachiga tasdiqdan keyin mukofot beriladi.</p>
       <button class="primary-button" type="submit">Buyurtmani yaratish</button>
@@ -407,6 +447,15 @@ function renderCreateOrder() {
 function renderProfile() {
   if (!profile) return `<div class="empty">Profil ma’lumotlari yuklanmoqda...</div>`;
   const fullName = [profile.first_name, profile.last_name].filter(Boolean).join(" ");
+  const rewards = promoData.redemptions.map(redemption => {
+    if (redemption.reward_type === "gift") {
+      return `<li>${escapeHtml(redemption.gift_description)}</li>`;
+    }
+    if (redemption.reward_type === "upcoins") {
+      return `<li>${escapeHtml(redemption.reward_value)} UPcoin promokod bonusi</li>`;
+    }
+    return `<li>${escapeHtml(redemption.reward_value)}% chegirma · ${redemption.status === "consumed" ? "ishlatildi" : "keyingi buyurtmaga tayyor"}</li>`;
+  }).join("");
   return `
     <section class="hero">
       <h2>${escapeHtml(fullName || "Foydalanuvchi")}</h2>
@@ -419,6 +468,25 @@ function renderProfile() {
       <div class="profile-row"><span>Til</span><strong>${escapeHtml(languageNames[profile.language] || "Tanlanmagan")}</strong></div>
       <div class="profile-row"><span>Ro‘yxatdan o‘tgan</span><strong>${escapeHtml(formatTashkent(profile.registered_at))}</strong></div>
     </section>
+    <section class="profile-tools">
+      <form class="promo-redeem-form form-card">
+        <h2>Promokoddan foydalanish</h2>
+        <label class="field"><span>Promokod</span><input name="code" maxlength="32" autocomplete="off" required></label>
+        <button class="primary-button" type="submit">Promokodni qo‘llash</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+      ${promoData.pending_discount ? `
+        <div class="total-box">Keyingi buyurtmaga ${escapeHtml(promoData.pending_discount.reward_value)}% chegirma saqlangan.</div>
+      ` : ""}
+      ${rewards ? `<section class="promo-rewards"><h3>Promokod sovg‘alari</h3><ul>${rewards}</ul></section>` : ""}
+    </section>
+    <form class="transfer-form form-card">
+      <h2>UPcoin yuborish</h2>
+      <label class="field"><span>Qabul qiluvchining Telegram ID raqami</span><input name="telegram_id" type="number" min="1" step="1" required></label>
+      <label class="field"><span>UPcoin miqdori</span><input name="amount" type="number" min="1" max="1000000000" step="1" required></label>
+      <button class="primary-button" type="submit">UPcoin yuborish</button>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
     <section class="referral-card">
       <h2>Do‘st taklif qilish</h2>
       <div class="referral-code"><span>Referral kodingiz</span><strong>${escapeHtml(referralData?.referral_code || "—")}</strong></div>
@@ -439,7 +507,51 @@ function renderProfile() {
         <button class="primary-button" type="button" data-open-admin>Admin Paneliga kirish</button>
       </section>
     ` : ""}
+    <section class="danger-zone">
+      <h2>Xavfli zona</h2>
+      <form class="telegram-id-change-form form-card">
+        <h3>Telegram ID o‘zgartirish</h3>
+        <p class="form-hint">Yangi Telegram akkaunt botda /start bosgan bo‘lishi kerak. Tasdiqlash havolasi o‘rniga yangi akkauntdan botga yuboriladigan bir martalik buyruq beriladi.</p>
+        <label class="field"><span>Yangi Telegram ID</span><input name="telegram_id" type="number" min="1" step="1" required></label>
+        <button class="secondary-button" type="submit">ID almashtirish so‘rovini yaratish</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+      <div class="account-delete-card">
+        <h3>Akkauntni o‘chirish</h3>
+        <p class="form-hint">Profil ma’lumotlari o‘chiriladi; buyurtma va moliyaviy tarix saqlanadi. Bu amalni ortga qaytarib bo‘lmaydi.</p>
+        <button class="secondary-button danger-button" type="button" data-delete-account>Akkauntni o‘chirish</button>
+      </div>
+    </section>
   `;
+}
+
+function renderGames() {
+  if (!games.length) return `<div class="empty">Hozircha faol test yo‘q.</div>`;
+  return `<section class="quiz-list">${games.map(game => `
+    <form class="quiz-card quiz-play-form" data-game-id="${escapeHtml(game.id)}">
+      <div class="quiz-heading">
+        <h2>${escapeHtml(game.title)}</h2>
+        <span>${escapeHtml(game.reward_upcoins)} UPcoin</span>
+      </div>
+      <p>${escapeHtml(game.question)}</p>
+      ${game.question_image_data
+        ? `<img class="quiz-image" src="${escapeHtml(game.question_image_data)}" alt="">`
+        : ""}
+      <div class="quiz-choices">
+        ${game.choices.map((choice, index) => `
+          <label class="quiz-choice">
+            <input type="radio" name="choice_index" value="${index}" required ${game.already_won ? "disabled" : ""}>
+            <span>${escapeHtml(choice.text)}</span>
+            ${choice.image_data ? `<img class="quiz-image" src="${escapeHtml(choice.image_data)}" alt="">` : ""}
+          </label>
+        `).join("")}
+      </div>
+      <button class="primary-button" type="submit" ${game.already_won ? "disabled" : ""}>
+        ${game.already_won ? "Mukofot olingan" : "Javobni tekshirish"}
+      </button>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+  `).join("")}</section>`;
 }
 
 function adminSectionNav(active) {
@@ -451,6 +563,7 @@ function adminSectionNav(active) {
   const canManageContests = profile?.admin_role === "super_admin" || permissions.includes("contests.manage");
   const canManageEvents = can("events.manage");
   const canManagePromocodes = can("promocodes.manage");
+  const canManageGames = can("games.manage");
   const canManageRoles = profile?.admin_role === "super_admin" || permissions.includes("roles.manage");
   const canManageSubscriptions = profile?.admin_role === "super_admin" || permissions.includes("subscriptions.manage");
   const canManageOrders = can("orders.manage");
@@ -471,6 +584,7 @@ function adminSectionNav(active) {
       ${item("events", "✧", "Tadbirlar", canManageEvents)}
       ${item("contests", "♢", "Konkurslar", canManageContests)}
       ${item("promocodes", "⌁", "Promokodlar", canManagePromocodes)}
+      ${item("games", "✓", "O‘yinlar", canManageGames)}
       ${item("subscriptions", "◎", "Obunalar", canManageSubscriptions)}
       ${item("roles", "⚙", "Rollar", canManageRoles)}
     </nav>
@@ -683,7 +797,6 @@ function renderAdminPromocodes() {
       <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
       ${adminSectionNav("promocodes")}
       ${adminPageHeader("Promokodlar", "Mukofotlar va chegirma kodlarini yarating va holatini boshqaring.")}
-      <p class="form-hint">Promokodlar boshqaruvda saqlanadi; foydalanuvchi aktivatsiyasi hali yoqilmagan.</p>
       <details class="admin-editor admin-create">
         <summary>＋ Yangi promokod yaratish</summary>
         ${renderPromoForm()}
@@ -693,20 +806,114 @@ function renderAdminPromocodes() {
   `;
 }
 
+function renderQuizForm(game = null) {
+  const choices = game?.choices || [];
+  const choiceCount = Math.max(4, choices.length);
+  const imageInput = (name, label, value = "") => `
+    <label class="field quiz-image-field"><span>${label}</span>
+      <input type="file" accept="image/jpeg,image/png,image/webp" data-image-target="${name}">
+      <input type="hidden" name="${name}" value="${escapeHtml(value)}">
+      <span class="form-hint" data-image-status="${name}">${value ? "Rasm tanlangan" : "Rasm ixtiyoriy · 256 KB gacha"}</span>
+    </label>
+  `;
+  return `
+    <form class="quiz-admin-form form-card" data-game-id="${escapeHtml(game?.id || "")}">
+      <h3>${game ? "Testni tahrirlash" : "Yangi test"}</h3>
+      <label class="field"><span>Test nomi</span>
+        <input name="title" maxlength="120" value="${escapeHtml(game?.title || "")}" required>
+      </label>
+      <label class="field"><span>Savol</span>
+        <textarea name="question" rows="3" maxlength="1000" required>${escapeHtml(game?.question || "")}</textarea>
+      </label>
+      ${imageInput("question_image_data", "Savol rasmi", game?.question_image_data || "")}
+      <div class="quiz-option-editors">
+        ${Array.from({ length: choiceCount }, (_, index) => `
+          <fieldset class="quiz-option-editor">
+            <legend>Javob varianti ${index + 1}</legend>
+            <label class="field"><span>Matn (yoki rasm)</span>
+              <input name="choice_${index}_text" maxlength="200"
+                value="${escapeHtml(choices[index]?.text || "")}">
+            </label>
+            ${imageInput(
+              `choice_${index}_image_data`,
+              "Variant rasmi",
+              choices[index]?.image_data || "",
+            )}
+          </fieldset>
+        `).join("")}
+      </div>
+      <label class="field"><span>To‘g‘ri javob</span>
+        <select name="correct_choice_index">
+          ${Array.from({ length: choiceCount }, (_, index) => `
+            <option value="${index}" ${Number(game?.correct_choice_index || 0) === index ? "selected" : ""}>
+              ${index + 1}-variant
+            </option>
+          `).join("")}
+        </select>
+      </label>
+      <label class="field"><span>To‘g‘ri javob uchun UPcoin</span>
+        <input name="reward_upcoins" type="number" min="1" max="1000000000" step="1"
+          value="${escapeHtml(game?.reward_upcoins || "")}" required>
+      </label>
+      <label class="field"><span>Holati</span>
+        <select name="status">
+          <option value="active" ${!game || game.status === "active" ? "selected" : ""}>Faol</option>
+          <option value="draft" ${game?.status === "draft" ? "selected" : ""}>Qoralama</option>
+        </select>
+      </label>
+      <div class="form-actions">
+        <button class="primary-button" type="submit">${game ? "Saqlash" : "Test yaratish"}</button>
+        ${game ? `<button class="secondary-button danger-button" type="button" data-delete-game="${escapeHtml(game.id)}">O‘chirish</button>` : ""}
+      </div>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+  `;
+}
+
+function renderAdminGames() {
+  const cards = adminGames.map(game => `
+    <details class="admin-editor">
+      <summary>${escapeHtml(game.title)} <span>${game.status === "active" ? "Faol" : "Qoralama"}</span></summary>
+      ${renderQuizForm(game)}
+    </details>
+  `).join("");
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("games")}
+      ${adminPageHeader("O‘yinlar", "Rasmli savollar va javob variantlari bilan test yarating; to‘g‘ri javob uchun UPcoin belgilang.")}
+      <details class="admin-editor admin-create">
+        <summary>＋ Yangi test qo‘shish</summary>
+        ${renderQuizForm()}
+      </details>
+      ${cards || `<div class="empty">Hozircha test yaratilmagan.</div>`}
+    </section>
+  `;
+}
+
 function renderAdminUsers() {
   const isSuperAdmin = profile?.admin_role === "super_admin";
   const canManageCoins = profile?.admin_role === "super_admin" ||
     (profile?.admin_permissions || []).includes("coins.manage");
-  const rows = adminUsers.map(user => `
+  const rows = adminUsers.map(user => {
+    const inactive = ["deleted", "replaced"].includes(user.status);
+    const statusLabel = {
+      active: "Faol",
+      banned: "Ban qilingan",
+      deleted: "O‘chirilgan",
+      replaced: "ID almashtirilgan",
+    }[user.status] || user.status;
+    return `
     <tr>
       <td><strong>${escapeHtml(user.nickname || "Foydalanuvchi")}</strong></td>
       <td>${user.username ? `@${escapeHtml(user.username)}` : "—"}</td>
       <td>${escapeHtml(user.id)}</td>
       <td>${escapeHtml(user.telegram_id)}</td>
       <td>${escapeHtml(user.role)}</td>
-      <td><span class="user-status ${user.status === "banned" ? "banned" : ""}">${user.status === "banned" ? "Ban qilingan" : "Faol"}</span></td>
+      <td><span class="user-status ${user.status === "active" ? "" : "banned"}">${escapeHtml(statusLabel)}</span></td>
       <td>${escapeHtml(user.balance)} UPcoin</td>
       <td>
+        ${inactive ? `<span class="user-status banned">Profil qulflangan</span>` : `
         <details class="admin-editor admin-user-editor">
           <summary>Boshqarish</summary>
           <div class="admin-user-actions">
@@ -743,9 +950,11 @@ function renderAdminUsers() {
             ` : ""}
           </div>
         </details>
+        `}
       </td>
     </tr>
-  `).join("");
+  `;
+  }).join("");
   const canManageUsers = profile?.admin_role === "super_admin" ||
     (profile?.admin_permissions || []).includes("users.manage");
   return `
@@ -817,7 +1026,7 @@ function renderAdminOrders() {
       Number(order.total_subscribers) - Number(order.completed_subscribers),
       0,
     );
-    const refund = remaining * Number(order.per_subscriber_upcoins);
+    const refund = Number(order.refund_upcoins);
     const percentage = order.total_subscribers
       ? Number(order.completed_subscribers) / Number(order.total_subscribers) * 100
       : 0;
@@ -979,6 +1188,7 @@ function renderAdminRoles() {
     ["contests.manage", "Konkurslarni boshqarish"],
     ["events.manage", "Tadbirlarni boshqarish"],
     ["promocodes.manage", "Promokodlarni boshqarish"],
+    ["games.manage", "Test va o‘yinlarni boshqarish"],
     ["subscriptions.manage", "Umumiy obunalarni boshqarish"],
     ...(isSuperAdmin ? [["roles.manage", "Role yaratish va boshqarish"]] : []),
   ];
@@ -1058,6 +1268,7 @@ function renderAdminPanel() {
   if (adminSection === "contests") return renderAdminContests();
   if (adminSection === "events") return renderAdminEvents();
   if (adminSection === "promocodes") return renderAdminPromocodes();
+  if (adminSection === "games") return renderAdminGames();
   if (adminSection === "subscriptions") return renderAdminSubscriptions();
   if (adminSection === "roles") return renderAdminRoles();
   if (!adminData) return `<section class="admin-page"><div class="empty">Admin ma’lumotlari yuklanmoqda...</div></section>`;
@@ -1122,6 +1333,8 @@ function renderAdminPanel() {
 
 function render() {
   pageTitle.textContent = tabTitles[activeTab];
+  document.getElementById("headerBalance").textContent =
+    `${Number(profile?.balance || 0)} UPcoin`;
   navItems.forEach(item => {
     const active = item.dataset.tab === activeTab;
     item.classList.toggle("active", active);
@@ -1147,6 +1360,7 @@ function render() {
   }
   if (activeTab === "create") page.innerHTML = `${subscriptionPrompt}${renderCreateOrder()}`;
   if (activeTab === "profile") page.innerHTML = `${subscriptionPrompt}${renderProfile()}`;
+  if (activeTab === "games") page.innerHTML = `${subscriptionPrompt}${renderGames()}`;
   if (activeTab === "admin") page.innerHTML = renderAdminPanel();
 
   if (notice) {
@@ -1162,6 +1376,8 @@ function render() {
   bindAdminCoinsForms();
   bindEventForms();
   bindPromoForms();
+  bindProfileForms();
+  bindQuizForms();
   bindContestJoin();
   bindContestForms();
   bindRoleForms();
@@ -1179,11 +1395,13 @@ function bindTabActions() {
   page.querySelector("[data-check-subscriptions]")?.addEventListener("click", checkSubscriptions);
 }
 
-async function checkSubscriptions() {
+async function checkSubscriptions(renderDuringCheck = true) {
   subscriptionMessage = "";
   subscriptionMessageIsError = false;
-  render();
-  const button = page.querySelector("[data-check-subscriptions]");
+  if (renderDuringCheck) render();
+  const button = renderDuringCheck
+    ? page.querySelector("[data-check-subscriptions]")
+    : null;
   if (button) button.disabled = true;
   try {
     const result = await api("/api/me/subscriptions/check", {
@@ -1194,10 +1412,18 @@ async function checkSubscriptions() {
       ? "Majburiy obunalar tasdiqlandi."
       : `Obuna bo‘linmagan kanallar: ${result.missing_channels.join(", ")}`;
     subscriptionMessageIsError = !result.subscribed;
+    subscriptionsConfirmedFor = result.subscribed
+      ? globalSubscriptions
+        .filter(channel => channel.subscription_type === "required")
+        .map(channel => channel.chat_username)
+        .sort()
+        .join("|")
+      : "";
   } catch (error) {
     subscriptionMessage = error.message;
     subscriptionMessageIsError = true;
   }
+  if (!renderDuringCheck) return;
   render();
   page.querySelector(".subscription-message")?.classList.toggle(
     "error",
@@ -1221,6 +1447,7 @@ async function openAdminPanel() {
     ["events", "events.manage"],
     ["contests", "contests.manage"],
     ["promocodes", "promocodes.manage"],
+    ["games", "games.manage"],
     ["subscriptions", "subscriptions.manage"],
     ["roles", "roles.manage"],
   ];
@@ -1262,6 +1489,8 @@ async function openAdminSection(section) {
       adminContests = (await api("/api/admin/me/contests")).contests;
     } else if (section === "promocodes") {
       adminPromoCodes = (await api("/api/admin/me/promocodes")).promocodes;
+    } else if (section === "games") {
+      adminGames = (await api("/api/admin/me/games")).games;
     } else if (section === "subscriptions") {
       adminSubscriptions = (await api("/api/admin/me/subscriptions")).channels;
     } else if (section === "roles") {
@@ -1832,6 +2061,218 @@ function bindPromoForms() {
   });
 }
 
+function bindProfileForms() {
+  page.querySelector(".promo-redeem-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const result = await api("/api/me/promocodes/redeem", {
+        method: "POST",
+        body: JSON.stringify({ code: form.elements.code.value }),
+      });
+      notice = result.reward_type === "upcoins"
+        ? `${result.reward_value} UPcoin promokod orqali balansga qo‘shildi.`
+        : result.reward_type === "discount_percent"
+          ? `${result.reward_value}% chegirma keyingi buyurtmaga saqlandi.`
+          : `Sovg‘a faollashtirildi: ${result.gift_description}`;
+      await loadData();
+      render();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
+  page.querySelector(".transfer-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const result = await api("/api/me/upcoins/transfer", {
+        method: "POST",
+        body: JSON.stringify({
+          telegram_id: Number(form.elements.telegram_id.value),
+          amount: Number(form.elements.amount.value),
+        }),
+      });
+      notice = `${result.amount} UPcoin ${result.recipient_telegram_id} ID foydalanuvchiga yuborildi.`;
+      await loadData();
+      render();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
+  page.querySelector(".telegram-id-change-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const result = await api("/api/me/telegram-id-change", {
+        method: "POST",
+        body: JSON.stringify({ telegram_id: Number(form.elements.telegram_id.value) }),
+      });
+      message.textContent =
+        `Yangi Telegram akkauntidan botga yuboring: /start link_${result.token}. ` +
+        `Kod ${formatTashkent(result.expires_at)} gacha amal qiladi.`;
+      button.disabled = false;
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
+  page.querySelector("[data-delete-account]")?.addEventListener("click", async event => {
+    const button = event.currentTarget;
+    if (!await confirmDelete(
+      "Profil ma’lumotlari o‘chiriladi, buyurtma va moliyaviy tarix saqlanadi. Davom etasizmi?",
+    )) return;
+    button.disabled = true;
+    try {
+      await api("/api/me/account", { method: "DELETE", body: "{}" });
+      page.innerHTML = `<div class="empty">Akkaunt o‘chirildi. Buyurtma va moliyaviy tarix saqlanadi.</div>`;
+      window.setTimeout(() => tg?.close(), 1200);
+    } catch (error) {
+      notice = error.message;
+      button.disabled = false;
+      render();
+    }
+  });
+}
+
+function bindQuizForms() {
+  page.querySelectorAll(".quiz-play-form").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector(".form-message");
+      button.disabled = true;
+      message.textContent = "";
+      try {
+        const result = await api(
+          `/api/me/games/${encodeURIComponent(form.dataset.gameId)}/answer`,
+          {
+            method: "POST",
+            body: JSON.stringify({ choice_index: Number(form.elements.choice_index.value) }),
+          },
+        );
+        if (!result.correct) {
+          message.textContent = "Javob noto‘g‘ri. Yana urinib ko‘ring.";
+          button.disabled = false;
+          return;
+        }
+        const game = games.find(item => item.id === form.dataset.gameId);
+        if (game) game.already_won = true;
+        message.textContent = result.reward_granted
+          ? `To‘g‘ri! ${result.reward_upcoins} UPcoin balansingizga qo‘shildi.`
+          : "To‘g‘ri javob. Bu test uchun mukofotni avval olgansiz.";
+        await loadData();
+        render();
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll(".quiz-admin-form").forEach(form => {
+    form.querySelectorAll("[data-image-target]").forEach(fileInput => {
+      fileInput.addEventListener("change", async () => {
+        const file = fileInput.files?.[0];
+        const targetName = fileInput.dataset.imageTarget;
+        const hiddenInput = form.elements[targetName];
+        const status = form.querySelector(`[data-image-status="${targetName}"]`);
+        if (!file || !hiddenInput || !status) return;
+        try {
+          hiddenInput.value = await prepareEventImage(file);
+          status.textContent = `${file.name} rasm tanlandi.`;
+          status.className = "form-hint";
+        } catch (error) {
+          fileInput.value = "";
+          status.textContent = error.message;
+          status.className = "form-hint error";
+        }
+      });
+    });
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector(".form-message");
+      const choiceCount = form.querySelectorAll(".quiz-option-editor").length;
+      const choices = Array.from({ length: choiceCount }, (_, index) => ({
+        text: form.elements[`choice_${index}_text`].value,
+        image_data: form.elements[`choice_${index}_image_data`].value || null,
+      }));
+      if (choices.some(choice => !choice.text.trim() && !choice.image_data)) {
+        message.textContent = "Har bir javob variantiga matn yoki rasm kiriting.";
+        message.className = "form-message error";
+        return;
+      }
+      button.disabled = true;
+      message.textContent = "";
+      const payload = {
+        title: form.elements.title.value,
+        question: form.elements.question.value,
+        question_image_data: form.elements.question_image_data.value || null,
+        choices,
+        correct_choice_index: Number(form.elements.correct_choice_index.value),
+        reward_upcoins: Number(form.elements.reward_upcoins.value),
+        status: form.elements.status.value,
+      };
+      const gameId = form.dataset.gameId;
+      try {
+        await api(gameId
+          ? `/api/admin/me/games/${encodeURIComponent(gameId)}`
+          : "/api/admin/me/games", {
+          method: gameId ? "PUT" : "POST",
+          body: JSON.stringify(payload),
+        });
+        notice = gameId ? "Test yangilandi." : "Test yaratildi.";
+        await openAdminSection("games");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-delete-game]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Test va uning mukofot yozuvlari o‘chirilsinmi?")) return;
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/games/${encodeURIComponent(button.dataset.deleteGame)}`, {
+          method: "DELETE",
+        });
+        notice = "Test o‘chirildi.";
+        await openAdminSection("games");
+      } catch (error) {
+        const message = button.closest("form").querySelector(".form-message");
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+}
+
 function bindContestJoin() {
   page.querySelectorAll("[data-join-contest]").forEach(button => {
     button.addEventListener("click", async () => {
@@ -2026,10 +2467,84 @@ function bindOrderDetails() {
       if (!isOpen || card.dataset.loaded) return;
       try {
         const data = await api(`/api/me/orders/${card.dataset.orderId}`);
+        const extendForm = card.querySelector(".order-extend-form");
+        const penaltyForm = card.querySelector(".order-penalty-form");
+        if (penaltyForm) {
+          penaltyForm.elements.penalty_enabled.checked = Boolean(data.order.penalty_enabled);
+          penaltyForm.elements.penalty_percent.value = data.order.penalty_percent || 120;
+          penaltyForm.elements.penalty_destination.value =
+            data.order.penalty_destination || "extend";
+        }
+        extendForm?.addEventListener("submit", async event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const message = form.querySelector(".form-message");
+          const button = form.querySelector('button[type="submit"]');
+          button.disabled = true;
+          try {
+            const result = await api(`/api/me/orders/${card.dataset.orderId}/extend`, {
+              method: "POST",
+              body: JSON.stringify({ subscribers: Number(form.elements.subscribers.value) }),
+            });
+            message.className = "form-message";
+            message.textContent = `Buyurtma ${result.total_subscribers} obunachiga kengaytirildi. ${result.charged_upcoins} UPcoin yechildi.`;
+            await loadData();
+            render();
+          } catch (error) {
+            message.className = "form-message error";
+            message.textContent = error.message;
+            button.disabled = false;
+          }
+        });
+        penaltyForm?.addEventListener("submit", async event => {
+          event.preventDefault();
+          const form = event.currentTarget;
+          const message = form.querySelector(".form-message");
+          const button = form.querySelector('button[type="submit"]');
+          button.disabled = true;
+          try {
+            await api(`/api/me/orders/${card.dataset.orderId}/settings`, {
+              method: "PUT",
+              body: JSON.stringify({
+                penalty_enabled: form.elements.penalty_enabled.checked,
+                penalty_percent: Number(form.elements.penalty_percent.value),
+                penalty_destination: form.elements.penalty_destination.value,
+              }),
+            });
+            message.className = "form-message";
+            message.textContent = "Jarima sozlamalari saqlandi.";
+            button.disabled = false;
+          } catch (error) {
+            message.className = "form-message error";
+            message.textContent = error.message;
+            button.disabled = false;
+          }
+        });
+        penaltyForm?.querySelector("[data-check-memberships]")?.addEventListener("click", async event => {
+          const button = event.currentTarget;
+          const message = penaltyForm.querySelector(".form-message");
+          button.disabled = true;
+          try {
+            const result = await api(`/api/me/orders/${card.dataset.orderId}/check-memberships`, {
+              method: "POST",
+              body: "{}",
+            });
+            message.className = "form-message";
+            message.textContent = `${result.penalties_applied} ta jarima qo'llanildi.`;
+            await loadData();
+            render();
+          } catch (error) {
+            message.className = "form-message error";
+            message.textContent = error.message;
+            button.disabled = false;
+          }
+        });
         const rows = data.subscribers.map((subscriber, index) => `
           <tr>
             <td>${index + 1}</td>
-            <td>${escapeHtml(subscriber.telegram_name)}</td>
+            <td>${subscriber.telegram_username
+              ? `@${escapeHtml(subscriber.telegram_username)}`
+              : escapeHtml(subscriber.telegram_name)}</td>
             <td>${escapeHtml(subscriber.telegram_id ?? "Tasdiqlanmagan")}</td>
             <td>${escapeHtml(formatTashkent(subscriber.joined_at))}</td>
             <td>${escapeHtml(formatTashkent(subscriber.verified_at))}</td>
@@ -2067,8 +2582,15 @@ function bindOrderForm() {
   const count = form.elements.subscribers;
   const perSubscriber = form.elements.per_subscriber_upcoins;
   const total = page.querySelector("#orderTotal");
+  const discount = page.querySelector("#orderDiscount");
   const updateTotal = () => {
-    total.textContent = String((Number(count.value) || 0) * (Number(perSubscriber.value) || 0));
+    const fullPrice = (Number(count.value) || 0) * (Number(perSubscriber.value) || 0);
+    const percent = Number(promoData.pending_discount?.reward_value || 0);
+    const saved = Math.floor(fullPrice * percent / 100);
+    total.textContent = String(fullPrice - saved);
+    discount.textContent = saved
+      ? `(${percent}% chegirma · ${saved} UPcoin tejaladi)`
+      : "";
   };
   count.addEventListener("input", updateTotal);
   perSubscriber.addEventListener("input", updateTotal);
@@ -2135,7 +2657,17 @@ function bindMarketplaceVerification() {
 }
 
 async function loadData() {
-  const [ordersData, marketplaceData, profileData, referralStats, eventData, contestData, subscriptionsData] = await Promise.all([
+  const [
+    ordersData,
+    marketplaceData,
+    profileData,
+    referralStats,
+    eventData,
+    contestData,
+    subscriptionsData,
+    promoResult,
+    gameResult,
+  ] = await Promise.all([
     api("/api/me/orders"),
     api("/api/me/marketplace"),
     api("/api/me/profile"),
@@ -2143,14 +2675,20 @@ async function loadData() {
     api("/api/me/events"),
     api("/api/me/contests"),
     api("/api/me/subscriptions"),
+    api("/api/me/promocodes"),
+    api("/api/me/games"),
   ]);
   allOrders = ordersData.orders;
   marketOrders = marketplaceData.orders;
   profile = profileData.profile;
+  const headerBalance = document.getElementById("headerBalance");
+  if (headerBalance) headerBalance.textContent = `${Number(profile.balance || 0)} UPcoin`;
   referralData = referralStats;
   events = eventData.events;
   contests = contestData.contests;
   globalSubscriptions = subscriptionsData.channels;
+  promoData = promoResult;
+  games = gameResult.games;
 }
 
 function setRealtimeStatus(online) {
@@ -2183,6 +2721,12 @@ function refreshFromRealtime() {
       if (activeTab !== "admin") render();
     } catch (error) {
       console.error("Mini App real-time data refresh failed", error);
+      if (error.status === 403) {
+        loadError = error.message;
+        realtimeStopped = true;
+        realtimeSocket?.close();
+        render();
+      }
     }
   }, 100);
 }
@@ -2247,7 +2791,13 @@ async function connectRealtime() {
   } catch (error) {
     console.error("Mini App realtime connection failed", error);
     setRealtimeStatus(false);
-    scheduleRealtimeReconnect();
+    if (error.status === 403) {
+      loadError = error.message;
+      realtimeStopped = true;
+      render();
+    } else {
+      scheduleRealtimeReconnect();
+    }
   } finally {
     realtimeConnecting = false;
   }
@@ -2269,6 +2819,9 @@ async function start() {
   }
   try {
     await loadData();
+    if (globalSubscriptions.some(channel => channel.subscription_type === "required")) {
+      await checkSubscriptions(false);
+    }
     setRealtimeStatus(false);
     void connectRealtime();
   } catch (error) {

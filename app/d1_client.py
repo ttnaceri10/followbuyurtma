@@ -226,6 +226,14 @@ class D1Client:
     def list_subscription_channels(self) -> list[dict]:
         return self._request("GET", "/api/subscriptions")["channels"]
 
+    def confirm_telegram_id_change(self, telegram_id: int, token: str) -> bool:
+        result = self._request(
+            "POST",
+            f"/api/users/{telegram_id}/telegram-link/confirm",
+            json={"token": token},
+        )
+        return result.get("ok") is True
+
     def create_payment(self, telegram_id: int, package_id: int) -> dict:
         return self._request(
             "POST",

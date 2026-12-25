@@ -17,6 +17,7 @@ from aiogram.types import (
     Message,
     PreCheckoutQuery,
     ReplyKeyboardMarkup,
+    WebAppInfo,
 )
 
 from .config import Settings
@@ -26,6 +27,8 @@ from .repository import Repository
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
 MAX_SAFE_INTEGER = 9_007_199_254_740_991
+BOT_STATUS_CACHE_SECONDS = 10
+BOT_STATUS_CACHE_LIMIT = 2048
 
 
 def _normalize_order_channel(value: str) -> str | None:
@@ -66,6 +69,9 @@ TEXTS = {
         "language_usage": "Tilni o'zgartirish: /lang uz, /lang rus yoki /lang eng",
         "welcome": "Follow Buyurtma xizmatiga xush kelibsiz.",
         "banned": "Hisobingiz bloklangan. Yordam uchun administratorga murojaat qiling.",
+        "telegram_id_link_invalid": "Telegram ID tasdiqlash kodi noto'g'ri yoki eskirgan. Mini App profilidan yangi kod oling.",
+        "telegram_id_link_failed": "Telegram ID o'zgartirilmadi. Mini App profilidan yangi kod olib qayta urinib ko'ring.",
+        "telegram_id_link_success": "Telegram ID muvaffaqiyatli o'zgartirildi. Endi Mini App'ni yangi akkauntingizdan oching.",
         "referral": "📨 Do‘st taklif qilish",
         "referral_unavailable": "Referral ma’lumotlarini hozir olib bo‘lmadi.",
         "referral_summary": "Taklif havolangiz:\n{link}\n\nTaklif qilinganlar: {invited}\nBirinchi buyurtma qilganlar: {rewarded}\nTakliflardan daromad: {earned} UPcoin\nO‘zingiz olgan referral bonuslari: {received} UPcoin\n\nDo‘stingiz birinchi buyurtmasini yaratganda, sizga 2 UPcoin, unga esa tasodifiy 1–5 UPcoin bonus beriladi.",
@@ -112,6 +118,9 @@ TEXTS = {
         "language_usage": "Сменить язык: /lang uz, /lang rus или /lang eng",
         "welcome": "Добро пожаловать в Follow Buyurtma.",
         "banned": "Ваш аккаунт заблокирован. Обратитесь к администратору за помощью.",
+        "telegram_id_link_invalid": "Код подтверждения Telegram ID неверен или устарел. Получите новый код в профиле Mini App.",
+        "telegram_id_link_failed": "Telegram ID не изменён. Получите новый код в профиле Mini App и попробуйте ещё раз.",
+        "telegram_id_link_success": "Telegram ID успешно изменён. Откройте Mini App в новом аккаунте.",
         "referral": "📨 Пригласить друга",
         "referral_unavailable": "Не удалось получить данные рефералов.",
         "referral_summary": "Ваша ссылка:\n{link}\n\nПриглашено: {invited}\nСоздали первый заказ: {rewarded}\nЗаработано на приглашениях: {earned} UPcoin\nПолучено реферальных бонусов: {received} UPcoin\n\nКогда друг создаст первый заказ, вы получите 2 UPcoin, а он — случайный бонус 1–5 UPcoin.",
@@ -158,6 +167,9 @@ TEXTS = {
         "language_usage": "Change language: /lang uz, /lang rus, or /lang eng",
         "welcome": "Welcome to Follow Buyurtma.",
         "banned": "Your account is blocked. Please contact an administrator for help.",
+        "telegram_id_link_invalid": "The Telegram ID confirmation code is invalid or expired. Get a new code in the Mini App profile.",
+        "telegram_id_link_failed": "Telegram ID was not changed. Get a new code in the Mini App profile and try again.",
+        "telegram_id_link_success": "Telegram ID changed successfully. Open the Mini App from your new account.",
         "referral": "📨 Invite a friend",
         "referral_unavailable": "Referral information is currently unavailable.",
         "referral_summary": "Your invite link:\n{link}\n\nInvited: {invited}\nCreated a first order: {rewarded}\nEarned from invites: {earned} UPcoin\nReferral bonuses received: {received} UPcoin\n\nWhen your friend creates their first order, you receive 2 UPcoin and they receive a random 1–5 UPcoin bonus.",
@@ -289,6 +301,8 @@ def build_bot(settings: Settings, repository: Repository):
     record_activity = getattr(repository, "record_activity", None)
     user_languages: dict[int, str] = {}
     subscription_cache: tuple[float, list[str], list[str]] | None = None
+    activity_cache: dict[int, tuple[float, dict]] = {}
+    membership_cache: dict[str, tuple[float, list[str]]] = {}
 
     def remember_language(user_id: int, language: str) -> None:
         user_languages.pop(user_id, None)
@@ -354,18 +368,44 @@ def build_bot(settings: Settings, repository: Repository):
     async def activity_middleware(handler, event, data):
         user = getattr(event, "from_user", None)
         if user and callable(record_activity) and not getattr(event, "successful_payment", None):
-            try:
-                activity = await _repository_call(
-                    record_activity,
-                    user.id,
-                    user.username,
-                    user.first_name,
-                    not subscription_cache or time.monotonic() - subscription_cache[0] >= 10,
-                )
-            except (ValueError, httpx.HTTPError):
-                logger.exception("Could not record activity for user %s", user.id)
-                await event.answer(localized("uz", "generic_error"))
-                return None
+            now = time.monotonic()
+            cached_activity = activity_cache.get(user.id)
+            if (
+                cached_activity
+                and cached_activity[0] > now
+                and cached_activity[1].get("active") is True
+            ):
+                activity = cached_activity[1]
+            else:
+                started_at = time.perf_counter()
+                try:
+                    activity = await _repository_call(
+                        record_activity,
+                        user.id,
+                        user.username,
+                        user.first_name,
+                        not subscription_cache or time.monotonic() - subscription_cache[0] >= 10,
+                    )
+                except (ValueError, httpx.HTTPError):
+                    logger.exception("Could not record activity for user %s", user.id)
+                    await event.answer(localized("uz", "generic_error"))
+                    return None
+                elapsed = time.perf_counter() - started_at
+                if elapsed >= 1.5:
+                    logger.warning(
+                        "Bot activity backend request took %.2fs for user %s",
+                        elapsed,
+                        user.id,
+                    )
+                if activity.get("active") is True:
+                    activity_cache[user.id] = (
+                        time.monotonic() + BOT_STATUS_CACHE_SECONDS,
+                        activity,
+                    )
+                    if len(activity_cache) > BOT_STATUS_CACHE_LIMIT:
+                        activity_cache.pop(next(iter(activity_cache)))
+                else:
+                    activity_cache.pop(user.id, None)
             language = activity.get("language")
             if language in TEXTS:
                 remember_language(user.id, language)
@@ -430,10 +470,22 @@ def build_bot(settings: Settings, repository: Repository):
         channels: list[str] | None = None,
     ) -> tuple[bool, list[str]]:
         required, _ = await subscription_channels() if channels is None else (channels, [])
+        cache_key = f"{user_id}:{','.join(required)}"
+        cached = membership_cache.get(cache_key)
+        if cached and cached[0] > time.monotonic():
+            return True, []
+        started_at = time.perf_counter()
         members = await asyncio.gather(*(
             bot.get_chat_member(chat_id=channel, user_id=user_id)
             for channel in required
         ))
+        elapsed = time.perf_counter() - started_at
+        if elapsed >= 1.5:
+            logger.warning(
+                "Telegram membership checks took %.2fs for user %s",
+                elapsed,
+                user_id,
+            )
         missing = [
             channel
             for channel, member in zip(required, members)
@@ -441,6 +493,13 @@ def build_bot(settings: Settings, repository: Repository):
                 member.status == "restricted" and getattr(member, "is_member", False)
             )
         ]
+        if not missing:
+            membership_cache[cache_key] = (
+                time.monotonic() + BOT_STATUS_CACHE_SECONDS,
+                [],
+            )
+            if len(membership_cache) > BOT_STATUS_CACHE_LIMIT:
+                membership_cache.pop(next(iter(membership_cache)))
         return not missing, missing
 
     async def has_access(message: Message, user_id: int, lang: str) -> bool:
@@ -526,6 +585,27 @@ def build_bot(settings: Settings, repository: Repository):
             return
         referral_code = None
         start_argument = (command.args or "").strip()
+        if start_argument.startswith("link_"):
+            token = start_argument.removeprefix("link_")
+            confirm_link = getattr(repository, "confirm_telegram_id_change", None)
+            lang = user_languages.get(user.id, "uz")
+            if not re.fullmatch(r"[a-f0-9]{32}", token) or not callable(confirm_link):
+                await message.answer(localized(lang, "telegram_id_link_invalid"))
+                return
+            try:
+                confirmed = await _repository_call(confirm_link, user.id, token)
+            except (ValueError, httpx.HTTPError):
+                logger.exception("Could not confirm Telegram ID change for user %s", user.id)
+                await message.answer(localized(lang, "telegram_id_link_failed"))
+                return
+            if not confirmed:
+                await message.answer(localized(lang, "telegram_id_link_failed"))
+                return
+            await message.answer(
+                localized(lang, "telegram_id_link_success"),
+                reply_markup=main_menu(lang),
+            )
+            return
         if start_argument.startswith("ref_"):
             candidate = start_argument.removeprefix("ref_").upper()
             if re.fullmatch(r"[A-F0-9]{32}", candidate):
@@ -803,7 +883,16 @@ def build_bot(settings: Settings, repository: Repository):
             f"({order['percentage']}%)"
             for order in orders[:10]
         ]
-        await message.answer("\n".join(lines))
+        miniapp_url = settings.mini_app_url or ""
+        markup = None
+        if miniapp_url:
+            markup = InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="Mini App: buyurtmalar va obunachilar",
+                    web_app=WebAppInfo(url=miniapp_url),
+                )
+            ]])
+        await message.answer("\n".join(lines), reply_markup=markup)
 
     @router.message(F.text.in_(NEW_ORDER_LABELS))
     async def new_order(message: Message) -> None:
@@ -1024,7 +1113,19 @@ def build_bot(settings: Settings, repository: Repository):
                 "referral_order_bonus",
                 amount=referral_rewards["invitee_upcoins"],
             )
-        await message.answer(response, reply_markup=main_menu(lang))
+        markup = main_menu(lang)
+        if settings.mini_app_url:
+            markup = ReplyKeyboardMarkup(
+                keyboard=[
+                    [KeyboardButton(
+                        text="Mini App: buyurtma va obunachilar",
+                        web_app=WebAppInfo(url=settings.mini_app_url),
+                    )],
+                    *markup.keyboard,
+                ],
+                resize_keyboard=True,
+            )
+        await message.answer(response, reply_markup=markup)
 
     @router.callback_query(F.data.startswith("verify_order:"))
     async def verify_order_subscription(callback: CallbackQuery) -> None:

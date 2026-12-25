@@ -11,6 +11,13 @@ Production backend Cloudflare Workers va D1'dan foydalanadi:
 - Migratsiya: `npx wrangler d1 migrations apply follow-buyurtma-db --remote`
 - Deploy: `npm run deploy`
 
+Lokal Worker sinovidan oldin lokal D1'ga migratsiyalarni qo'llang, aks holda jadvallar mavjud bo'lmagani uchun API va WebSocket ticket so'rovlari xato beradi:
+
+```powershell
+npx wrangler d1 migrations apply follow-buyurtma-db --local
+npm run dev
+```
+
 Python botni D1 bilan boglash uchun `.env`ga quyidagini qo'shing:
 
 ```env
@@ -84,23 +91,27 @@ Foydalanuvchi botdagi **Do‘st taklif qilish** tugmasi yoki `/referral` orqali 
 
 Mini App'dagi **Buyurtmalar** sahifasi boshqa foydalanuvchilarning faol kanal buyurtmalarini, rasm va havola bilan ko‘rsatadi. Buyurtma berishda ochiq `@username` yoki `https://t.me/username` manzili, obunachilar soni va har bir obunaga beriladigan UPcoin belgilanadi. Buyurtma @FollowBuyurtmalar kanaliga rasm va **Obuna bo‘lish / Tekshirish** tugmalari bilan chiqariladi. Obunani Worker Telegram orqali tekshiradi; bir foydalanuvchi bitta buyurtmani faqat bir marta bajara oladi va mukofot tasdiqdan keyin beriladi. Buyurtma soni to‘lgach, e’lon o‘chiriladi va buyurtma marketplace’dan yo‘qoladi; egasi tarixda, adminlar esa admin panelida ko‘ra oladi.
 
-Obunani tekshirish uchun bot har bir reklama qilinadigan kanalda administrator bo‘lishi, @FollowBuyurtmalar kanalida esa post o‘chirish huquqiga ega admin bo‘lishi kerak. Bot polling rejimida ishlasa buyurtma yaratish formati: `/order @kanal 100 2`.
+Obunani tekshirish uchun bot har bir reklama qilinadigan kanalda administrator bo'lishi, @FollowBuyurtmalar kanalida esa post o'chirish huquqiga ega admin bo'lishi kerak. Buyurtma botdagi **Yangi Buyurtma** tugmasi yoki Mini App orqali yaratiladi.
 
 ## Tadbirlar, konkurslar va admin rollari
 
 Mini App bosh sahifasida faol tadbir va konkurslar ko'rinadi. Admin Paneldagi **Tadbirlar** va **Konkurslar** bo'limlari alohida boshqariladi. **Obunalar** bo'limida global majburiy yoki ixtiyoriy public `@username` kanal/guruhlar boshqariladi. Majburiy obuna bot amallarini hamda Mini App'da buyurtma yaratish va konkursga qatnashishni cheklaydi; ixtiyoriy obuna faqat tavsiya qilinadi. Botdagi `.env` `REQUIRED_CHANNELS` eski sozlamasi ham qo'llab-quvvatlanadi.
 
-Admin Panelda `dashboard.view` dashboard metrikalari va 30 kunlik user diagrammasini, `orders.manage` barcha buyurtmalarni, `users.manage` userlar ro'yxati/qidiruvi, qo'shish, tahrirlash va ban holatini, `coins.manage` UPcoin yuborishni, `payments.refund` to'lovlar va UPcoin refundlarni boshqaradi. Dashboard online userlarni so'nggi 5 daqiqadagi faollik bo'yicha hisoblaydi; bot xabarlar faoliyatni D1'ga yozadi. `events.manage`, `contests.manage` va `promocodes.manage` alohida tadbir, konkurs va promokodlarni boshqaradi. Promokod mukofotlari UPcoin, 1-100% chegirma yoki maxsus sovg'a bo'lishi mumkin; hozircha user redeem jarayoni yo'q.
+Admin Panelda `dashboard.view` dashboard metrikalari va 30 kunlik user diagrammasini, `orders.manage` barcha buyurtmalarni, `users.manage` userlar ro'yxati/qidiruvi, qo'shish, tahrirlash va ban holatini, `coins.manage` UPcoin yuborishni, `payments.refund` to'lovlar va UPcoin refundlarni boshqaradi. Dashboard online userlarni so'nggi 5 daqiqadagi faollik bo'yicha hisoblaydi; bot xabarlar faoliyatni D1'ga yozadi. `events.manage`, `contests.manage`, `promocodes.manage` va `games.manage` tegishli tadbirlar, konkurslar, promokodlar va UPcoin mukofotli testlarni boshqaradi. Test savoli va javob variantlariga rasm biriktirish mumkin. Promokod foydalanuvchi profilida ishlatiladi; UPcoin mukofoti darhol, chegirma keyingi bitta buyurtmada qo'llanadi, sovg'alar profil tarixida saqlanadi.
+
+Profil sahifasida promokod ishlatish, boshqa faol foydalanuvchiga UPcoin yuborish va Xavfli Zona amallari mavjud. Telegram ID almashtirish yangi akkaunt botda `/start` bosib, profil yaratganidan keyin bir martalik tasdiqlash kodi bilan bajariladi. Akkaunt o'chirilganda shaxsiy profil ma'lumotlari tozalanadi, moliyaviy va buyurtma tarixi saqlanadi.
 
 Foydalanuvchilar bo'limi nickname, username, ichki ID, Telegram ID, role, status va balansni jadvalda ko'rsatadi. Tadbirga JPG/PNG/WebP rasmni qurilmadan tanlash, sudrab tashlash yoki fokuslangan uploaderga Ctrl+V bilan joylash mumkin; rasm 256 KB gacha siqiladi. Yangi user til tanlagach, bot majburiy kanallarni va obunani tekshiruvchi inline tugmani ko'rsatadi.
 
-**Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `dashboard.view`, `users.manage`, `coins.manage`, `orders.manage`, `payments.refund`, `events.manage`, `contests.manage`, `promocodes.manage`, `subscriptions.manage`, `roles.manage`.
+**Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `dashboard.view`, `users.manage`, `coins.manage`, `orders.manage`, `payments.refund`, `events.manage`, `contests.manage`, `promocodes.manage`, `games.manage`, `subscriptions.manage`, `roles.manage`.
 
 D1 sxemasini yangilash migratsiyalar orqali bajariladi:
 
 ```powershell
 npx wrangler d1 migrations apply follow-buyurtma-db --remote
 ```
+
+Buyurtmani kengaytirish, chiqib ketish jarimasi va Telegram username ro'yxatini yoqish uchun `0012` va `0013` migratsiyalari ham remote D1'ga qo'llanadi.
 
 ## Testlar
 

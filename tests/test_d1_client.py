@@ -77,6 +77,31 @@ def test_record_activity_can_include_subscription_channels(monkeypatch) -> None:
         "include_subscription_channels": True,
     }
 
+def test_telegram_id_change_confirmation_uses_the_bot_authenticated_route(monkeypatch) -> None:
+    request_data = {}
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict:
+            return {"ok": True, "telegram_id": 43}
+
+    def fake_request(method, url, **kwargs):
+        request_data.update(method=method, url=url, **kwargs)
+        return Response()
+
+    monkeypatch.setattr("app.d1_client.httpx.request", fake_request)
+    client = D1Client("https://example.workers.dev", "test-secret")
+
+    assert client.confirm_telegram_id_change(43, "a" * 32) is True
+    assert request_data["method"] == "POST"
+    assert request_data["url"] == (
+        "https://example.workers.dev/api/users/43/telegram-link/confirm"
+    )
+    assert request_data["headers"]["X-API-Secret"] == "test-secret"
+    assert request_data["json"] == {"token": "a" * 32}
+
 
 def test_referral_code_is_sent_when_ensuring_user(monkeypatch) -> None:
     requests = []

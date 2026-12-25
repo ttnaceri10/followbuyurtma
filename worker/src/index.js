@@ -170,6 +170,7 @@ const ROLE_PERMISSIONS = [
   "coins.manage",
   "events.manage",
   "promocodes.manage",
+  "games.manage",
 ];
 const CONTEST_STATUSES = ["draft", "active", "completed", "cancelled"];
 const PROMO_REWARD_TYPES = ["upcoins", "discount_percent", "gift"];
@@ -195,6 +196,16 @@ async function getRolePermissions(db, roleName) {
 }
 
 async function getMiniAppAdmin(request, env, db) {
+  const user = await getActiveMiniAppUser(request, env, db);
+  const administrator = await db.prepare(
+    "SELECT role FROM administrators WHERE telegram_id = ?",
+  ).bind(user.id).first();
+  if (!administrator) return { user, administrator: null, permissions: [] };
+  const permissions = await getRolePermissions(db, administrator.role);
+  return { user, administrator, permissions };
+}
+
+async function getActiveMiniAppUser(request, env, db) {
   let user;
   try {
     user = await verifyTelegramInitData(
@@ -206,14 +217,9 @@ async function getMiniAppAdmin(request, env, db) {
   }
   await ensureUser(db, user);
   if (await isUserBanned(db, user.id)) {
-    throw authError("Foydalanuvchi bloklangan", 403);
+    throw authError("Foydalanuvchi bloklangan yoki o'chirilgan", 403);
   }
-  const administrator = await db.prepare(
-    "SELECT role FROM administrators WHERE telegram_id = ?",
-  ).bind(user.id).first();
-  if (!administrator) return { user, administrator: null, permissions: [] };
-  const permissions = await getRolePermissions(db, administrator.role);
-  return { user, administrator, permissions };
+  return user;
 }
 
 async function requireMiniAppPermission(request, env, db, permission) {
@@ -365,6 +371,66 @@ function parsePromoInput(body) {
     giftDescription: rewardType === "gift" ? giftDescription : null,
     status,
   };
+}
+
+function parseQuizInput(body) {
+  const title = typeof body.title === "string" ? body.title.trim() : "";
+  const question = typeof body.question === "string" ? body.question.trim() : "";
+  const reward = Number(body.reward_upcoins);
+  const status = body.status || "active";
+  if (!title || title.length > 120 || !question || question.length > 1000) {
+    throw authError("Test nomi yoki savoli noto'g'ri", 400);
+  }
+  if (!Number.isSafeInteger(reward) || reward < 1 || reward > 1_000_000_000) {
+    throw authError("UPcoin mukofoti musbat butun son bo'lishi kerak", 400);
+  }
+  if (!["active", "draft"].includes(status)) {
+    throw authError("Test holati noto'g'ri", 400);
+  }
+  if (!Array.isArray(body.choices) || body.choices.length < 2 || body.choices.length > 6) {
+    throw authError("Test uchun 2-6 ta javob varianti kerak", 400);
+  }
+  const choices = body.choices.map(choice => {
+    const text = typeof choice?.text === "string" ? choice.text.trim() : "";
+    const imageData = Object.prototype.hasOwnProperty.call(choice || {}, "image_data")
+      ? parseEventImageData(choice.image_data)
+      : null;
+    if (text.length > 200 || (!text && !imageData)) {
+      throw authError("Har bir javob matn yoki rasmga ega bo'lishi kerak", 400);
+    }
+    return { text, image_data: imageData };
+  });
+  const correctChoiceIndex = Number(body.correct_choice_index);
+  if (!Number.isInteger(correctChoiceIndex) ||
+      correctChoiceIndex < 0 || correctChoiceIndex >= choices.length) {
+    throw authError("To'g'ri javob varianti tanlanmagan", 400);
+  }
+  const questionImageData = Object.prototype.hasOwnProperty.call(body, "question_image_data")
+    ? parseEventImageData(body.question_image_data)
+    : null;
+  return {
+    title,
+    question,
+    questionImageData,
+    choices,
+    correctChoiceIndex,
+    reward,
+    status,
+  };
+}
+
+async function hashToken(value) {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return [...new Uint8Array(digest)]
+    .map(byte => byte.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function discountAmount(total, percent) {
+  return Number(BigInt(total) * BigInt(percent) / 100n);
 }
 
 async function isTelegramMember(chatUsername, telegramId, botToken) {
@@ -540,14 +606,23 @@ async function verifyOrderSubscription(db, env, orderId, user) {
   const results = await db.batch([
     db.prepare(`
       INSERT OR IGNORE INTO order_subscribers
-        (order_id, telegram_name, telegram_id, joined_at, verified_at)
-      SELECT ?, ?, ?, ?, ?
+        (order_id, telegram_name, telegram_username, telegram_id, joined_at, verified_at, reward_upcoins)
+      SELECT ?, ?, ?, ?, ?, ?, ?
       WHERE EXISTS (
         SELECT 1 FROM orders
         WHERE id = ? AND status IN ('pending', 'processing')
           AND completed_subscribers < total_subscribers
       )
-    `).bind(order.id, name, user.id, now, now, order.id),
+    `).bind(
+      order.id,
+      name,
+      user.username || null,
+      user.id,
+      now,
+      now,
+      order.per_subscriber_upcoins,
+      order.id,
+    ),
     db.prepare(`
       UPDATE orders
       SET completed_subscribers = completed_subscribers + 1,
@@ -669,6 +744,7 @@ async function ensureUser(db, user) {
         first_name=COALESCE(excluded.first_name, users.first_name),
         nickname=COALESCE(users.nickname, excluded.nickname),
         referral_code=COALESCE(users.referral_code, excluded.referral_code)
+      WHERE users.status = 'active'
     `).bind(
       user.id,
       user.username || null,
@@ -676,13 +752,17 @@ async function ensureUser(db, user) {
       user.first_name || null,
       referralCode,
     ),
-    db.prepare(
-      "INSERT OR IGNORE INTO wallets (telegram_id, balance) VALUES (?, 0)",
-    ).bind(user.id),
+    db.prepare(`
+      INSERT OR IGNORE INTO wallets (telegram_id, balance)
+      SELECT ?, 0
+      WHERE EXISTS (
+        SELECT 1 FROM users WHERE telegram_id = ? AND status = 'active'
+      )
+    `).bind(user.id, user.id),
     db.prepare(`
       UPDATE users SET id = COALESCE(id, rowid),
         last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-      WHERE telegram_id = ?
+      WHERE telegram_id = ? AND status = 'active'
     `).bind(user.id),
   ];
   const requestedCode = typeof user.referral_code === "string"
@@ -789,15 +869,29 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
     throw authError("Obunachilar soni va UPcoin musbat butun son bo'lishi kerak", 400);
   }
   const channelUsername = normalizeChannelUsername(body.channel_username);
+  const promoDiscount = starsPayment
+    ? null
+    : await db.prepare(`
+        SELECT id, reward_value
+        FROM promo_redemptions
+        WHERE telegram_id = ? AND reward_type = 'discount_percent'
+          AND status = 'pending'
+        ORDER BY redeemed_at LIMIT 1
+      `).bind(user.id).first();
+  const discountPercent = starsPayment?.discount_percent || promoDiscount?.reward_value || 0;
+  const discountUpcoins = starsPayment
+    ? starsPayment.discount_upcoins
+    : discountAmount(total, discountPercent);
+  const chargedUpcoins = total - discountUpcoins;
   if (starsPayment) {
-    if (starsPayment.stars !== total) {
+    if (starsPayment.stars !== chargedUpcoins) {
       throw authError("Stars to'lov summasi mos kelmadi", 409);
     }
   } else {
     const wallet = await db.prepare(
       "SELECT balance FROM wallets WHERE telegram_id = ?",
     ).bind(user.id).first();
-    if (!wallet || wallet.balance < total) throw authError("UPcoin yetarli emas", 409);
+    if (!wallet || wallet.balance < chargedUpcoins) throw authError("UPcoin yetarli emas", 409);
   }
 
   const channel = await inspectAdvertiserChannel(env, channelUsername);
@@ -819,15 +913,25 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
       statements.push(db.prepare(`
         UPDATE wallets SET balance = balance - ?, updated_at = ?
         WHERE telegram_id = ? AND balance >= ?
-      `).bind(total, now, user.id, total));
+          ${promoDiscount
+            ? "AND EXISTS (SELECT 1 FROM promo_redemptions WHERE id = ? AND status = 'pending')"
+            : ""}
+      `).bind(
+        chargedUpcoins,
+        now,
+        user.id,
+        chargedUpcoins,
+        ...(promoDiscount ? [promoDiscount.id] : []),
+      ));
     }
     const orderStatementIndex = statements.length;
     statements.push(db.prepare(`
         INSERT INTO orders
           (public_id, telegram_id, total_subscribers, per_subscriber_upcoins,
            total_upcoins, status, channel_username, channel_title,
-           channel_photo_file_id, channel_message_id)
-        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?
+           channel_photo_file_id, channel_message_id, discount_upcoins,
+           charged_upcoins)
+        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?
         WHERE ${starsPayment
           ? `EXISTS (
               SELECT 1 FROM stars_order_payments
@@ -846,6 +950,8 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
         channel.title,
         channel.photoFileId,
         messageId,
+        discountUpcoins,
+        chargedUpcoins,
       ],
       ...(starsPayment
         ? [starsPayment.payload, user.id, starsPayment.charge_id, starsPayment.stars]
@@ -878,7 +984,19 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
         WHERE EXISTS (
           SELECT 1 FROM orders WHERE public_id = ? AND telegram_id = ?
         )
-      `).bind(user.id, -total, publicId, publicId, user.id));
+      `).bind(user.id, -chargedUpcoins, publicId, publicId, user.id));
+    }
+    let promoConsumeIndex = null;
+    if (!starsPayment && promoDiscount) {
+      promoConsumeIndex = statements.length;
+      statements.push(db.prepare(`
+        UPDATE promo_redemptions
+        SET status = 'consumed', consumed_at = ?
+        WHERE id = ? AND status = 'pending'
+          AND EXISTS (
+            SELECT 1 FROM orders WHERE public_id = ? AND telegram_id = ?
+          )
+      `).bind(now, promoDiscount.id, publicId, user.id));
     }
     const referralStartIndex = statements.length;
     statements.push(...referralRewardStatements(db, user.id, publicId, inviteeReward, now));
@@ -890,7 +1008,8 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
     if (
       (!starsPayment && results[0].meta.changes !== 1) ||
       results[orderStatementIndex].meta.changes !== 1 ||
-      (starsPayment && results[paymentCompletionIndex].meta.changes !== 1)
+      (starsPayment && results[paymentCompletionIndex].meta.changes !== 1) ||
+      (promoConsumeIndex !== null && results[promoConsumeIndex].meta.changes !== 1)
     ) {
       throw authError("UPcoin yetarli emas", 409);
     }
@@ -899,6 +1018,8 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
       order_id: results[orderStatementIndex].meta.last_row_id,
       public_id: publicId,
       total_upcoins: total,
+      charged_upcoins: chargedUpcoins,
+      discount_upcoins: discountUpcoins,
       stars: starsPayment?.stars,
       referral_rewards: results[referralStartIndex].meta.changes === 1
         ? {
@@ -919,7 +1040,8 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
 
 async function cancelMarketplaceOrder(db, env, orderId) {
   const order = await db.prepare(`
-    SELECT telegram_id, status, channel_message_id
+    SELECT telegram_id, status, channel_message_id, total_subscribers,
+           completed_subscribers, charged_upcoins
     FROM orders WHERE id = ?
   `).bind(orderId).first();
   if (!order) throw authError("Buyurtma topilmadi", 404);
@@ -927,6 +1049,14 @@ async function cancelMarketplaceOrder(db, env, orderId) {
     throw authError("Yakunlangan yoki bekor qilingan buyurtmani o'zgartirib bo'lmaydi", 409);
   }
 
+  const remainingSubscribers = Math.max(
+    order.total_subscribers - order.completed_subscribers,
+    0,
+  );
+  const refund = Number(
+    BigInt(order.charged_upcoins) * BigInt(remainingSubscribers) /
+    BigInt(order.total_subscribers),
+  );
   const now = new Date().toISOString();
   const results = await db.batch([
     db.prepare(`
@@ -938,32 +1068,22 @@ async function cancelMarketplaceOrder(db, env, orderId) {
     `).bind(now, orderId),
     db.prepare(`
       UPDATE wallets
-      SET balance = balance + (
-        SELECT MAX(total_subscribers - completed_subscribers, 0) *
-               per_subscriber_upcoins
-        FROM orders WHERE id = ?
-      ), updated_at = ?
+      SET balance = balance + ?, updated_at = ?
       WHERE telegram_id = ? AND changes() = 1
         AND EXISTS (
           SELECT 1 FROM orders
           WHERE id = ? AND completed_subscribers < total_subscribers
         )
-    `).bind(orderId, now, order.telegram_id, orderId),
+    `).bind(refund, now, order.telegram_id, orderId),
     db.prepare(`
       INSERT INTO transactions (telegram_id, amount, type, reference)
-      SELECT ?, (total_subscribers - completed_subscribers) *
-                per_subscriber_upcoins, 'order_refund', ?
-      FROM orders WHERE id = ? AND changes() = 1
-    `).bind(order.telegram_id, `order_refund:${orderId}`, orderId),
+      SELECT ?, ?, 'order_refund', ?
+      WHERE changes() = 1
+    `).bind(order.telegram_id, refund, `order_refund:${orderId}`),
   ]);
   if (results[0].meta.changes !== 1) {
     throw authError("Buyurtma allaqachon o'zgartirilgan", 409);
   }
-  const refund = await db.prepare(`
-    SELECT MAX(total_subscribers - completed_subscribers, 0) *
-           per_subscriber_upcoins AS amount
-    FROM orders WHERE id = ?
-  `).bind(orderId).first();
   if (order.channel_message_id) {
     try {
       await removeOrderMessage(env, order.channel_message_id);
@@ -972,7 +1092,7 @@ async function cancelMarketplaceOrder(db, env, orderId) {
     }
   }
   await notifyRealtimeUser(env, order.telegram_id);
-  return { refunded_upcoins: refund.amount || 0 };
+  return { refunded_upcoins: refund };
 }
 
 async function updateMarketplaceOrderStatus(db, env, orderId, body) {
@@ -1017,7 +1137,7 @@ async function isUserBanned(db, telegramId) {
   const user = await db.prepare(
     "SELECT status FROM users WHERE telegram_id = ?",
   ).bind(telegramId).first();
-  return user?.status === "banned";
+  return Boolean(user && user.status !== "active");
 }
 
 async function touchUser(db, telegramId) {
@@ -1226,6 +1346,252 @@ async function handleRequest(request, env) {
       return json({ ok: true });
     } catch (error) {
       return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+    }
+  }
+
+  const telegramLinkConfirmMatch = path.match(
+    /^\/api\/users\/(\d+)\/telegram-link\/confirm$/,
+  );
+  if (telegramLinkConfirmMatch && request.method === "POST") {
+    try {
+      requireApiSecret(request, env);
+    } catch (error) {
+      return json({ error: error.message }, 401);
+    }
+    const newTelegramId = Number(telegramLinkConfirmMatch[1]);
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const token = typeof body?.token === "string" ? body.token : "";
+    if (!Number.isSafeInteger(newTelegramId) || newTelegramId < 1 ||
+        !/^[a-f0-9]{32}$/.test(token)) {
+      return json({ error: "Telegram ID yoki tasdiqlash kodi noto'g'ri" }, 400);
+    }
+    const tokenHash = await hashToken(token);
+    const now = new Date().toISOString();
+    const pending = await db.prepare(`
+      SELECT owner_telegram_id, new_telegram_id
+      FROM telegram_id_changes
+      WHERE new_telegram_id = ? AND token_hash = ? AND expires_at > ?
+    `).bind(newTelegramId, tokenHash, now).first();
+    if (!pending) return json({ error: "Tasdiqlash kodi noto'g'ri yoki muddati o'tgan" }, 404);
+
+    const [oldUser, newUser, targetHistory] = await Promise.all([
+      db.prepare(`
+        SELECT telegram_id, username, first_name, nickname, language,
+               referral_code, registered_at
+        FROM users WHERE telegram_id = ? AND status = 'active'
+      `).bind(pending.owner_telegram_id).first(),
+      db.prepare(`
+        SELECT telegram_id, status
+        FROM users WHERE telegram_id = ?
+      `).bind(newTelegramId).first(),
+      db.prepare(`
+        SELECT
+          COALESCE(wallets.balance, 0) AS balance,
+          EXISTS (SELECT 1 FROM transactions WHERE telegram_id = users.telegram_id) AS has_transactions,
+          EXISTS (SELECT 1 FROM orders WHERE telegram_id = users.telegram_id) AS has_orders,
+          EXISTS (SELECT 1 FROM payments WHERE telegram_id = users.telegram_id) AS has_payments,
+          EXISTS (
+            SELECT 1 FROM stars_order_payments WHERE telegram_id = users.telegram_id
+          ) AS has_stars_orders,
+          EXISTS (SELECT 1 FROM referrals WHERE referrer_telegram_id = users.telegram_id
+            OR referred_telegram_id = users.telegram_id) AS has_referrals,
+          EXISTS (
+            SELECT 1 FROM contest_participants WHERE telegram_id = users.telegram_id
+          ) AS has_contests,
+          EXISTS (SELECT 1 FROM promo_redemptions WHERE telegram_id = users.telegram_id)
+            AS has_promocodes,
+          EXISTS (SELECT 1 FROM quiz_winners WHERE telegram_id = users.telegram_id)
+            AS has_quiz_rewards,
+          EXISTS (SELECT 1 FROM administrators WHERE telegram_id = users.telegram_id)
+            AS is_admin,
+          EXISTS (SELECT 1 FROM order_drafts WHERE telegram_id = users.telegram_id)
+            AS has_order_draft
+        FROM users
+        LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
+        WHERE users.telegram_id = ?
+      `).bind(newTelegramId).first(),
+    ]);
+    if (!oldUser || !newUser || newUser.status !== "active") {
+      return json({ error: "Eski yoki yangi Telegram akkaunti faol emas" }, 409);
+    }
+    if (
+      targetHistory.balance !== 0 ||
+      targetHistory.has_transactions ||
+      targetHistory.has_orders ||
+      targetHistory.has_payments ||
+      targetHistory.has_stars_orders ||
+      targetHistory.has_referrals ||
+      targetHistory.has_contests ||
+      targetHistory.has_promocodes ||
+      targetHistory.has_quiz_rewards ||
+      targetHistory.is_admin ||
+      targetHistory.has_order_draft
+    ) {
+      return json({
+        error: "Yangi Telegram akkauntida avvaldan balans yoki faoliyat bor",
+      }, 409);
+    }
+
+    const pendingExists = `
+      EXISTS (
+        SELECT 1 FROM telegram_id_changes
+        WHERE owner_telegram_id = ? AND new_telegram_id = ?
+          AND token_hash = ? AND expires_at > ?
+      )
+    `;
+    const statements = [
+      db.prepare(`
+        UPDATE users SET referral_code = NULL
+        WHERE telegram_id = ? AND ${pendingExists}
+      `).bind(
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      ),
+      db.prepare(`
+        UPDATE users SET
+          username = (SELECT username FROM users WHERE telegram_id = ?),
+          first_name = (SELECT first_name FROM users WHERE telegram_id = ?),
+          nickname = (SELECT nickname FROM users WHERE telegram_id = ?),
+          language = (SELECT language FROM users WHERE telegram_id = ?),
+          referral_code = ?,
+          registered_at = (SELECT registered_at FROM users WHERE telegram_id = ?),
+          last_seen_at = ?,
+          bot_started_at = COALESCE(bot_started_at, ?)
+        WHERE telegram_id = ? AND status = 'active' AND ${pendingExists}
+      `).bind(
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        oldUser.referral_code,
+        pending.owner_telegram_id,
+        now,
+        now,
+        newTelegramId,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      ),
+      db.prepare(`
+        INSERT OR IGNORE INTO wallets (telegram_id, balance)
+        SELECT ?, 0 WHERE ${pendingExists}
+      `).bind(
+        newTelegramId,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      ),
+      db.prepare(`
+        UPDATE wallets SET balance = balance + COALESCE(
+          (SELECT balance FROM wallets WHERE telegram_id = ?), 0
+        ), updated_at = ?
+        WHERE telegram_id = ? AND ${pendingExists}
+      `).bind(
+        pending.owner_telegram_id,
+        now,
+        newTelegramId,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      ),
+      ...[
+        ["transactions", "telegram_id"],
+        ["orders", "telegram_id"],
+        ["payments", "telegram_id"],
+        ["stars_order_payments", "telegram_id"],
+        ["order_drafts", "telegram_id"],
+        ["contest_participants", "telegram_id"],
+        ["promo_redemptions", "telegram_id"],
+        ["quiz_winners", "telegram_id"],
+        ["events", "created_by"],
+        ["contests", "created_by"],
+        ["promo_codes", "created_by"],
+        ["quiz_games", "created_by"],
+        ["administrators", "telegram_id"],
+        ["order_subscribers", "telegram_id"],
+      ].map(([table, column]) => db.prepare(`
+        UPDATE ${table} SET ${column} = ?
+        WHERE ${column} = ? AND ${pendingExists}
+      `).bind(
+        newTelegramId,
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      )),
+      db.prepare(`
+        UPDATE referrals SET referrer_telegram_id = ?
+        WHERE referrer_telegram_id = ? AND ${pendingExists}
+      `).bind(
+        newTelegramId,
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      ),
+      db.prepare(`
+        UPDATE referrals SET referred_telegram_id = ?
+        WHERE referred_telegram_id = ? AND ${pendingExists}
+      `).bind(
+        newTelegramId,
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      ),
+      db.prepare(`
+        DELETE FROM wallets
+        WHERE telegram_id = ? AND ${pendingExists}
+      `).bind(
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      ),
+      db.prepare(`
+        UPDATE users SET
+          username = NULL, first_name = NULL, nickname = NULL,
+          language = NULL, referral_code = NULL,
+          status = 'replaced', deleted_at = ?
+        WHERE telegram_id = ? AND ${pendingExists}
+      `).bind(
+        now,
+        pending.owner_telegram_id,
+        pending.owner_telegram_id,
+        newTelegramId,
+        tokenHash,
+        now,
+      ),
+      db.prepare(`
+        DELETE FROM telegram_id_changes
+        WHERE owner_telegram_id = ? AND new_telegram_id = ? AND token_hash = ?
+      `).bind(pending.owner_telegram_id, newTelegramId, tokenHash),
+    ];
+    try {
+      const results = await db.batch(statements);
+      if (results[results.length - 1].meta.changes !== 1) {
+        return json({ error: "Tasdiqlash kodi avval ishlatilgan yoki muddati o'tgan" }, 409);
+      }
+      await notifyRealtimeUsers(env, [pending.owner_telegram_id, newTelegramId]);
+      return json({ ok: true, telegram_id: newTelegramId });
+    } catch (error) {
+      console.error("Telegram ID change confirmation failed", error);
+      return json({ error: "Telegram ID almashtirilmadi" }, 500);
     }
   }
 
@@ -1446,6 +1812,429 @@ async function handleRequest(request, env) {
       return json({ balance: row?.balance || 0 });
     } catch (error) {
       return json({ error: error.message }, error.status || 401);
+    }
+  }
+
+  if (path === "/api/me/promocodes" && request.method === "GET") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    try {
+      const [redemptions, discount] = await Promise.all([
+        db.prepare(`
+          SELECT reward_type, reward_value, gift_description, status, redeemed_at
+          FROM promo_redemptions
+          WHERE telegram_id = ? ORDER BY redeemed_at DESC
+        `).bind(user.id).all(),
+        db.prepare(`
+          SELECT reward_value, redeemed_at
+          FROM promo_redemptions
+          WHERE telegram_id = ? AND reward_type = 'discount_percent'
+            AND status = 'pending'
+          ORDER BY redeemed_at LIMIT 1
+        `).bind(user.id).first(),
+      ]);
+      return json({
+        redemptions: redemptions.results,
+        pending_discount: discount || null,
+      });
+    } catch (error) {
+      console.error("User promocode history query failed", error);
+      return json({ error: "Promokod ma'lumotlarini olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/promocodes/redeem" && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const code = typeof body?.code === "string" ? body.code.trim().toUpperCase() : "";
+    if (!/^[A-Z0-9_-]{3,32}$/.test(code)) {
+      return json({ error: "Promokod formati noto'g'ri" }, 400);
+    }
+    const promo = await db.prepare(`
+      SELECT id, reward_type, reward_value, gift_description
+      FROM promo_codes WHERE code = ? AND status = 'active'
+    `).bind(code).first();
+    if (!promo) return json({ error: "Promokod topilmadi yoki faol emas" }, 404);
+
+    const redemptionId = crypto.randomUUID();
+    const reference = `promo:${redemptionId}`;
+    const redemptionStatus = promo.reward_type === "discount_percent" ? "pending" : "applied";
+    try {
+      const statements = [
+        db.prepare(`
+          INSERT INTO promo_redemptions
+            (id, promo_code_id, telegram_id, reward_type, reward_value,
+             gift_description, status)
+          SELECT ?, ?, ?, ?, ?, ?, ?
+          WHERE EXISTS (
+            SELECT 1 FROM promo_codes WHERE id = ? AND status = 'active'
+          )
+            AND NOT EXISTS (
+              SELECT 1 FROM promo_redemptions
+              WHERE promo_code_id = ? AND telegram_id = ?
+            )
+        `).bind(
+          redemptionId,
+          promo.id,
+          user.id,
+          promo.reward_type,
+          promo.reward_value,
+          promo.gift_description,
+          redemptionStatus,
+          promo.id,
+          promo.id,
+          user.id,
+        ),
+      ];
+      if (promo.reward_type === "upcoins") {
+        statements.push(
+          db.prepare(`
+            UPDATE wallets SET balance = balance + ?, updated_at = ?
+            WHERE telegram_id = ? AND changes() = 1
+          `).bind(promo.reward_value, new Date().toISOString(), user.id),
+          db.prepare(`
+            INSERT INTO transactions (telegram_id, amount, type, reference)
+            SELECT ?, ?, 'promo_reward', ? WHERE changes() = 1
+          `).bind(user.id, promo.reward_value, reference),
+        );
+      }
+      const results = await db.batch(statements);
+      if (results[0].meta.changes !== 1) {
+        return json({ error: "Bu promokoddan avval foydalangansiz" }, 409);
+      }
+      if (promo.reward_type === "upcoins") {
+        if (results[1].meta.changes !== 1 || results[2].meta.changes !== 1) {
+          throw new Error("Promocode reward could not be credited");
+        }
+        await notifyRealtimeUser(env, user.id);
+      }
+      return json({
+        reward_type: promo.reward_type,
+        reward_value: promo.reward_value,
+        gift_description: promo.gift_description,
+      }, 201);
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE")) {
+        return json({ error: "Bu promokoddan avval foydalangansiz" }, 409);
+      }
+      console.error("User promocode redemption failed", error);
+      return json({ error: "Promokodni qo'llab bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/upcoins/transfer" && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const recipientId = Number(body?.telegram_id);
+    const amount = Number(body?.amount);
+    if (!Number.isSafeInteger(recipientId) || recipientId < 1 ||
+        recipientId === user.id ||
+        !Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
+      return json({ error: "Telegram ID yoki UPcoin miqdori noto'g'ri" }, 400);
+    }
+    const recipient = await db.prepare(`
+      SELECT users.telegram_id
+      FROM users JOIN wallets ON wallets.telegram_id = users.telegram_id
+      WHERE users.telegram_id = ? AND users.status = 'active'
+    `).bind(recipientId).first();
+    if (!recipient) {
+      return json({ error: "Qabul qiluvchi topilmadi yoki akkaunti faol emas" }, 404);
+    }
+
+    const transferId = crypto.randomUUID();
+    const outReference = `transfer:${transferId}:out`;
+    const inReference = `transfer:${transferId}:in`;
+    try {
+      const results = await db.batch([
+        db.prepare(`
+          UPDATE wallets SET balance = balance - ?, updated_at = ?
+          WHERE telegram_id = ? AND balance >= ?
+        `).bind(amount, new Date().toISOString(), user.id, amount),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT ?, ?, 'transfer_out', ? WHERE changes() = 1
+        `).bind(user.id, -amount, outReference),
+        db.prepare(`
+          UPDATE wallets SET balance = balance + ?, updated_at = ?
+          WHERE telegram_id = ? AND EXISTS (
+            SELECT 1 FROM users
+            WHERE telegram_id = ? AND status = 'active'
+          ) AND EXISTS (
+            SELECT 1 FROM transactions WHERE reference = ?
+          )
+        `).bind(amount, new Date().toISOString(), recipientId, recipientId, outReference),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT ?, ?, 'transfer_in', ?
+          WHERE changes() = 1
+        `).bind(recipientId, amount, inReference),
+        db.prepare(`
+          UPDATE wallets SET balance = balance + ?, updated_at = ?
+          WHERE telegram_id = ? AND changes() = 0
+            AND EXISTS (SELECT 1 FROM transactions WHERE reference = ?)
+        `).bind(amount, new Date().toISOString(), user.id, outReference),
+        db.prepare(`
+          DELETE FROM transactions
+          WHERE reference = ? AND changes() = 1
+        `).bind(outReference),
+      ]);
+      if (results[0].meta.changes !== 1) {
+        return json({ error: "UPcoin balansingiz yetarli emas" }, 409);
+      }
+      if (results[2].meta.changes !== 1 || results[3].meta.changes !== 1) {
+        return json({ error: "Qabul qiluvchiga UPcoin yuborilmadi; mablag' qaytarildi" }, 409);
+      }
+      await notifyRealtimeUsers(env, [user.id, recipientId]);
+      return json({ ok: true, amount, recipient_telegram_id: recipientId });
+    } catch (error) {
+      console.error("User UPcoin transfer failed", error);
+      return json({ error: "UPcoin yuborilmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/telegram-id-change" && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const newTelegramId = Number(body?.telegram_id);
+    if (!Number.isSafeInteger(newTelegramId) || newTelegramId < 1 ||
+        newTelegramId === user.id) {
+      return json({ error: "Yangi Telegram ID noto'g'ri" }, 400);
+    }
+    const target = await db.prepare(
+      "SELECT status FROM users WHERE telegram_id = ?",
+    ).bind(newTelegramId).first();
+    if (target && target.status !== "active") {
+      return json({ error: "Yangi Telegram akkaunti faol emas" }, 409);
+    }
+    const token = crypto.randomUUID().replace(/-/g, "");
+    const tokenHash = await hashToken(token);
+    const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+    try {
+      await db.prepare(`
+        INSERT INTO telegram_id_changes
+          (owner_telegram_id, new_telegram_id, token_hash, expires_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(owner_telegram_id) DO UPDATE SET
+          new_telegram_id = excluded.new_telegram_id,
+          token_hash = excluded.token_hash,
+          expires_at = excluded.expires_at,
+          created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+      `).bind(user.id, newTelegramId, tokenHash, expiresAt).run();
+      return json({ token, expires_at: expiresAt });
+    } catch (error) {
+      if (String(error.message).includes("UNIQUE")) {
+        return json({ error: "Bu Telegram ID uchun boshqa so'rov mavjud" }, 409);
+      }
+      console.error("Telegram ID change request failed", error);
+      return json({ error: "Telegram ID almashtirish so'rovi yaratilmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/games" && request.method === "GET") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    try {
+      const result = await db.prepare(`
+        SELECT quiz_games.id, quiz_games.title, quiz_games.question,
+               quiz_games.question_image_data, quiz_games.choices_json,
+               quiz_games.reward_upcoins,
+               EXISTS (
+                 SELECT 1 FROM quiz_winners
+                 WHERE game_id = quiz_games.id AND telegram_id = ?
+               ) AS already_won
+        FROM quiz_games
+        WHERE quiz_games.status = 'active'
+        ORDER BY quiz_games.created_at DESC
+      `).bind(user.id).all();
+      return json({
+        games: result.results.map(game => ({
+          id: game.id,
+          title: game.title,
+          question: game.question,
+          question_image_data: game.question_image_data,
+          choices: JSON.parse(game.choices_json),
+          reward_upcoins: game.reward_upcoins,
+          already_won: Boolean(game.already_won),
+        })),
+      });
+    } catch (error) {
+      console.error("Quiz game list failed", error);
+      return json({ error: "Testlarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  const quizAnswerMatch = path.match(
+    /^\/api\/me\/games\/([0-9a-f-]{36})\/answer$/i,
+  );
+  if (quizAnswerMatch && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const choiceIndex = Number(body?.choice_index);
+    if (!Number.isInteger(choiceIndex) || choiceIndex < 0 || choiceIndex > 5) {
+      return json({ error: "Javob varianti noto'g'ri" }, 400);
+    }
+    let game;
+    try {
+      game = await db.prepare(`
+        SELECT correct_choice_index, reward_upcoins, choices_json
+        FROM quiz_games WHERE id = ? AND status = 'active'
+      `).bind(quizAnswerMatch[1]).first();
+    } catch (error) {
+      console.error("Quiz game lookup failed", error);
+      return json({ error: "Testni tekshirib bo'lmadi" }, 500);
+    }
+    if (!game) return json({ error: "Faol test topilmadi" }, 404);
+    if (choiceIndex >= JSON.parse(game.choices_json).length) {
+      return json({ error: "Javob varianti noto'g'ri" }, 400);
+    }
+    try {
+      const missingChannels = await checkRequiredSubscriptions(db, user.id, env.BOT_TOKEN);
+      if (missingChannels.length) {
+        return json({
+          error: "Mukofot olish uchun majburiy kanallarga obuna bo'ling",
+          missing_channels: missingChannels,
+        }, 403);
+      }
+    } catch (error) {
+      console.error("Quiz subscription check failed", error);
+      return json({ error: "Majburiy obunani tekshirib bo'lmadi" }, 502);
+    }
+    if (choiceIndex !== game.correct_choice_index) {
+      return json({ correct: false, reward_granted: false });
+    }
+
+    try {
+      const reference = `quiz:${quizAnswerMatch[1]}:${user.id}`;
+      const results = await db.batch([
+        db.prepare(`
+          INSERT OR IGNORE INTO quiz_winners
+            (game_id, telegram_id, reward_upcoins)
+          SELECT ?, ?, ?
+          WHERE EXISTS (
+            SELECT 1 FROM quiz_games WHERE id = ? AND status = 'active'
+          )
+        `).bind(
+          quizAnswerMatch[1],
+          user.id,
+          game.reward_upcoins,
+          quizAnswerMatch[1],
+        ),
+        db.prepare(`
+          UPDATE wallets SET balance = balance + ?, updated_at = ?
+          WHERE telegram_id = ? AND changes() = 1
+        `).bind(game.reward_upcoins, new Date().toISOString(), user.id),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT ?, ?, 'quiz_reward', ? WHERE changes() = 1
+        `).bind(user.id, game.reward_upcoins, reference),
+      ]);
+      if (results[0].meta.changes !== 1) {
+        return json({ correct: true, reward_granted: false, already_won: true });
+      }
+      if (results[1].meta.changes !== 1 || results[2].meta.changes !== 1) {
+        throw new Error("Quiz reward could not be credited");
+      }
+      await notifyRealtimeUser(env, user.id);
+      return json({
+        correct: true,
+        reward_granted: true,
+        reward_upcoins: game.reward_upcoins,
+      });
+    } catch (error) {
+      console.error("Quiz answer reward failed", error);
+      return json({ error: "Test mukofotini berib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/account" && request.method === "DELETE") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    const now = new Date().toISOString();
+    try {
+      const results = await db.batch([
+        db.prepare(`
+          UPDATE users
+          SET username = NULL, first_name = NULL, nickname = NULL,
+              language = NULL, referral_code = NULL,
+              status = 'deleted', deleted_at = ?
+          WHERE telegram_id = ? AND status = 'active'
+        `).bind(now, user.id),
+        db.prepare(
+          `DELETE FROM administrators WHERE telegram_id = ?
+           AND EXISTS (
+             SELECT 1 FROM users
+             WHERE telegram_id = ? AND status = 'deleted' AND deleted_at = ?
+           )`,
+        ).bind(user.id, user.id, now),
+        db.prepare(`
+          DELETE FROM telegram_id_changes
+          WHERE owner_telegram_id = ?
+            AND EXISTS (
+              SELECT 1 FROM users
+              WHERE telegram_id = ? AND status = 'deleted' AND deleted_at = ?
+            )
+        `).bind(user.id, user.id, now),
+      ]);
+      if (results[0].meta.changes !== 1) {
+        return json({ error: "Akkaunt o'chirilmadi" }, 409);
+      }
+      await notifyRealtimeUser(env, user.id);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("User account deletion failed", error);
+      return json({ error: "Akkauntni o'chirib bo'lmadi" }, 500);
     }
   }
 
@@ -1715,6 +2504,246 @@ async function handleRequest(request, env) {
     }
   }
 
+  const orderConfigMatch = path.match(/^\/api\/me\/orders\/(\d+)\/settings$/);
+  if (orderConfigMatch) {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+      await ensureUser(db, user);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    if (request.method !== "PUT") return json({ error: "Method noto'g'ri" }, 405);
+    const orderId = Number(orderConfigMatch[1]);
+    let body;
+    try { body = await request.json(); } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const enabled = body?.penalty_enabled === true;
+    const percent = Number(body?.penalty_percent);
+    const destination = body?.penalty_destination;
+    if (
+      !Number.isInteger(percent) || percent < 100 || percent > 500 ||
+      !["extend", "owner"].includes(destination)
+    ) {
+      return json({ error: "Jarima sozlamalari noto'g'ri" }, 400);
+    }
+    const order = await db.prepare(
+      "SELECT id FROM orders WHERE id = ? AND telegram_id = ?",
+    ).bind(orderId, user.id).first();
+    if (!order) return json({ error: "Buyurtma topilmadi" }, 404);
+    await db.prepare(`
+      UPDATE orders
+      SET penalty_enabled = ?, penalty_percent = ?, penalty_destination = ?
+      WHERE id = ?
+    `).bind(enabled ? 1 : 0, percent, destination, orderId).run();
+    return json({ ok: true, penalty_enabled: enabled, penalty_percent: percent, penalty_destination: destination });
+  }
+
+  const orderExtendMatch = path.match(/^\/api\/me\/orders\/(\d+)\/extend$/);
+  if (orderExtendMatch && request.method === "POST") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+      await ensureUser(db, user);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    const body = await request.json();
+    const add = Number(body?.subscribers);
+    if (!Number.isSafeInteger(add) || add < 1) {
+      return json({ error: "Qo'shiladigan obunachilar soni noto'g'ri" }, 400);
+    }
+    const order = await db.prepare(`
+      SELECT id, total_subscribers, completed_subscribers, per_subscriber_upcoins,
+             total_upcoins, status, telegram_id
+      FROM orders WHERE id = ? AND telegram_id = ?
+    `).bind(Number(orderExtendMatch[1]), user.id).first();
+    if (!order) return json({ error: "Buyurtma topilmadi" }, 404);
+    if (!["pending", "processing"].includes(order.status)) {
+      return json({ error: "Faqat faol buyurtmani kengaytirish mumkin" }, 409);
+    }
+    const extraCost = add * order.per_subscriber_upcoins;
+    if (!Number.isSafeInteger(extraCost) || extraCost < 1) {
+      return json({ error: "Buyurtma narxi juda katta" }, 400);
+    }
+    const wallet = await db.prepare(
+      "SELECT balance FROM wallets WHERE telegram_id = ?",
+    ).bind(user.id).first();
+    if (!wallet || wallet.balance < extraCost) {
+      return json({ error: "UPcoin yetarli emas", required_upcoins: extraCost }, 409);
+    }
+    const now = new Date().toISOString();
+    await db.batch([
+      db.prepare(`
+        UPDATE wallets SET balance = balance - ?, updated_at = ?
+        WHERE telegram_id = ? AND balance >= ?
+          AND EXISTS (
+            SELECT 1 FROM orders
+            WHERE id = ? AND telegram_id = ? AND status IN ('pending', 'processing')
+          )
+      `).bind(extraCost, now, user.id, extraCost, order.id, user.id),
+      db.prepare(`
+        UPDATE orders
+        SET total_subscribers = total_subscribers + ?, total_upcoins = total_upcoins + ?
+        WHERE id = ? AND status IN ('pending', 'processing') AND changes() = 1
+      `).bind(add, extraCost, order.id),
+      db.prepare(`
+        INSERT INTO transactions (telegram_id, amount, type, reference)
+        SELECT ?, ?, 'order_extension', ? WHERE changes() = 1
+      `).bind(user.id, -extraCost, `order_extension:${order.id}:${now}`),
+    ]);
+    const extension = await db.prepare(
+      "SELECT total_subscribers, completed_subscribers, status FROM orders WHERE id = ?",
+    ).bind(order.id).first();
+    const transaction = await db.prepare(
+      "SELECT id FROM transactions WHERE reference = ?",
+    ).bind(`order_extension:${order.id}:${now}`).first();
+    if (!transaction) {
+      return json({ error: "Buyurtmani kengaytirish amalga oshmadi, qayta urinib ko'ring" }, 409);
+    }
+    await notifyRealtimeUsers(env, [user.id]);
+    return json({
+      ok: true,
+      charged_upcoins: extraCost,
+      total_subscribers: extension.total_subscribers,
+      completed_subscribers: extension.completed_subscribers,
+      status: extension.status,
+    });
+  }
+
+  const orderCheckMatch = path.match(/^\/api\/me\/orders\/(\d+)\/check-memberships$/);
+  if (orderCheckMatch && request.method === "POST") {
+    let user;
+    try {
+      user = await verifyTelegramInitData(
+        request.headers.get("X-Telegram-Init-Data") || "",
+        env.BOT_TOKEN,
+      );
+      await ensureUser(db, user);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    const orderId = Number(orderCheckMatch[1]);
+    const order = await db.prepare(`
+      SELECT id, telegram_id, channel_username, penalty_enabled, penalty_percent,
+             penalty_destination, per_subscriber_upcoins
+      FROM orders WHERE id = ? AND telegram_id = ?
+    `).bind(orderId, user.id).first();
+    if (!order) return json({ error: "Buyurtma topilmadi" }, 404);
+    const subscribers = await db.prepare(`
+      SELECT telegram_id, reward_upcoins, left_at, rejoined_at,
+             penalty_due_at, penalty_applied
+      FROM order_subscribers WHERE order_id = ?
+    `).bind(orderId).all();
+    let penaltyCount = 0;
+    for (const subscriber of subscribers.results) {
+      if (!subscriber.telegram_id) continue;
+      let subscribed;
+      try {
+        subscribed = await isTelegramMember(order.channel_username, subscriber.telegram_id, env.BOT_TOKEN);
+      } catch (error) {
+        console.error("Subscriber membership check failed", error);
+        continue;
+      }
+      const now = new Date();
+      if (!subscribed && !subscriber.left_at) {
+        const leftAt = now.toISOString();
+        await db.prepare(`
+          UPDATE order_subscribers
+          SET left_at = ?, penalty_due_at = ?
+          WHERE order_id = ? AND telegram_id = ?
+        `).bind(
+          leftAt,
+          new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+          orderId,
+          subscriber.telegram_id,
+        ).run();
+      } else if (subscribed && subscriber.left_at && !subscriber.rejoined_at) {
+        await db.prepare(`
+          UPDATE order_subscribers
+          SET rejoined_at = ?, left_at = NULL, penalty_due_at = NULL
+          WHERE order_id = ? AND telegram_id = ?
+        `).bind(now.toISOString(), orderId, subscriber.telegram_id).run();
+      } else if (
+        !subscribed && subscriber.penalty_due_at &&
+        new Date(subscriber.penalty_due_at).getTime() <= now.getTime() &&
+        !subscriber.penalty_applied && order.penalty_enabled
+      ) {
+        const reward = Number(subscriber.reward_upcoins || order.per_subscriber_upcoins);
+        const penalty = Math.ceil(reward * order.penalty_percent / 100);
+        const wallet = await db.prepare(
+          "SELECT balance FROM wallets WHERE telegram_id = ?",
+        ).bind(subscriber.telegram_id).first();
+        if (!wallet) continue;
+        const penaltyResults = await db.batch([
+          db.prepare(`
+            UPDATE wallets SET balance = balance - ?, updated_at = ?
+            WHERE telegram_id = ? AND balance >= ?
+              AND EXISTS (
+                SELECT 1 FROM order_subscribers
+                WHERE order_id = ? AND telegram_id = ? AND penalty_applied = 0
+                  AND penalty_due_at IS NOT NULL AND penalty_due_at <= ?
+              )
+          `).bind(
+            penalty,
+            now.toISOString(),
+            subscriber.telegram_id,
+            penalty,
+            orderId,
+            subscriber.telegram_id,
+            now.toISOString(),
+          ),
+          db.prepare(`
+            UPDATE order_subscribers
+            SET penalty_applied = 1
+            WHERE order_id = ? AND telegram_id = ? AND penalty_applied = 0
+              AND changes() = 1
+          `).bind(orderId, subscriber.telegram_id),
+          db.prepare(`
+            INSERT INTO transactions (telegram_id, amount, type, reference)
+            SELECT ?, ?, 'order_leave_penalty', ?
+            WHERE changes() = 1
+          `).bind(
+            subscriber.telegram_id,
+            -penalty,
+            `order_leave_penalty:${orderId}:${subscriber.telegram_id}`,
+          ),
+        ]);
+        if (penaltyResults[2].meta.changes !== 1) continue;
+        if (order.penalty_destination === "extend") {
+          await db.prepare(`
+            UPDATE orders SET total_subscribers = total_subscribers + 1,
+                              total_upcoins = total_upcoins + ?
+            WHERE id = ? AND status IN ('pending', 'processing')
+          `).bind(reward, orderId).run();
+        } else {
+          await db.prepare(`
+            UPDATE wallets SET balance = balance + ?, updated_at = ?
+            WHERE telegram_id = ?
+          `).bind(penalty, now.toISOString(), order.telegram_id).run();
+          await db.prepare(`
+            INSERT INTO transactions (telegram_id, amount, type, reference)
+            VALUES (?, ?, 'leave_penalty_refund', ?)
+          `).bind(
+            order.telegram_id,
+            penalty,
+            `leave_penalty_refund:${orderId}:${subscriber.telegram_id}`,
+          ).run();
+        }
+        penaltyCount += 1;
+      }
+    }
+    await notifyRealtimeUsers(env, [order.telegram_id]);
+    return json({ ok: true, penalties_applied: penaltyCount });
+  }
+
   const orderMatch = path.match(/^\/api\/me\/orders\/(\d+)$/);
   if (orderMatch && request.method === "GET") {
     try {
@@ -1732,7 +2761,7 @@ async function handleRequest(request, env) {
       ).bind(orderId, user.id).first();
       if (!order) return json({ error: "Buyurtma topilmadi" }, 404);
       const subscribers = await db.prepare(`
-        SELECT id, telegram_name, telegram_id, joined_at, verified_at
+        SELECT id, telegram_name, telegram_username, telegram_id, joined_at, verified_at
         FROM order_subscribers WHERE order_id = ? ORDER BY id
       `).bind(orderId).all();
       const total = order.total_subscribers;
@@ -1749,6 +2778,9 @@ async function handleRequest(request, env) {
           per_subscriber_upcoins: order.per_subscriber_upcoins,
           channel_username: order.channel_username,
           channel_title: order.channel_title,
+          penalty_enabled: Boolean(order.penalty_enabled),
+          penalty_percent: order.penalty_percent,
+          penalty_destination: order.penalty_destination,
         },
         subscribers: subscribers.results,
       });
@@ -1989,6 +3021,7 @@ async function handleRequest(request, env) {
           SELECT orders.id, orders.public_id, orders.telegram_id,
                  orders.total_subscribers, orders.completed_subscribers,
                  orders.per_subscriber_upcoins, orders.total_upcoins,
+                 orders.discount_upcoins, orders.charged_upcoins,
                  orders.status, orders.channel_username, orders.channel_title,
                  orders.created_at, orders.completed_at,
                  users.username, users.first_name
@@ -2002,7 +3035,24 @@ async function handleRequest(request, env) {
           LIMIT ? OFFSET ?
         `).bind(status, status, query, like, like, like, like, like, limit, offset).all(),
       ]);
-      return json({ orders: result.results, total: total.total, limit, offset });
+      return json({
+        orders: result.results.map(order => {
+          const remaining = Math.max(
+            order.total_subscribers - order.completed_subscribers,
+            0,
+          );
+          return {
+            ...order,
+            refund_upcoins: Number(
+              BigInt(order.charged_upcoins) * BigInt(remaining) /
+              BigInt(order.total_subscribers),
+            ),
+          };
+        }),
+        total: total.total,
+        limit,
+        offset,
+      });
     } catch (error) {
       console.error("Admin order list failed", error);
       return json({ error: "Buyurtmalarni olib bo'lmadi" }, 500);
@@ -2105,7 +3155,7 @@ async function handleRequest(request, env) {
         "SELECT 1 FROM users WHERE telegram_id = ?",
       ).bind(telegramId).first();
       if (existing) return json({ error: "Bu Telegram ID allaqachon mavjud" }, 409);
-      await db.batch([
+      const results = await db.batch([
         db.prepare(`
           INSERT INTO users (telegram_id, username, first_name, nickname)
           VALUES (?, ?, ?, ?)
@@ -2147,6 +3197,13 @@ async function handleRequest(request, env) {
       return json({ error: "Nickname, username yoki user holati noto'g'ri" }, 400);
     }
     try {
+      const currentUser = await db.prepare(
+        "SELECT status FROM users WHERE telegram_id = ?",
+      ).bind(telegramId).first();
+      if (!currentUser) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      if (["deleted", "replaced"].includes(currentUser.status)) {
+        return json({ error: "O'chirilgan yoki almashtirilgan akkauntni faollashtirib bo'lmaydi" }, 409);
+      }
       const administrator = await db.prepare(
         "SELECT role FROM administrators WHERE telegram_id = ?",
       ).bind(telegramId).first();
@@ -2183,9 +3240,12 @@ async function handleRequest(request, env) {
     const reference = `admin_grant:${crypto.randomUUID()}`;
     try {
       const user = await db.prepare(
-        "SELECT 1 FROM users WHERE telegram_id = ?",
+        "SELECT status FROM users WHERE telegram_id = ?",
       ).bind(telegramId).first();
       if (!user) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      if (user.status !== "active") {
+        return json({ error: "Faol bo'lmagan akkauntga UPcoin yuborib bo'lmaydi" }, 409);
+      }
       const result = await db.batch([
         db.prepare(`
           UPDATE wallets SET balance = balance + ?, updated_at = ?
@@ -2527,6 +3587,122 @@ async function handleRequest(request, env) {
     } catch (error) {
       console.error("Admin event deletion failed", error);
       return json({ error: "Tadbirni o'chirib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/games" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(
+      request, env, db, "games.manage",
+    );
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await db.prepare(`
+        SELECT id, title, question, question_image_data, choices_json,
+               correct_choice_index, reward_upcoins, status, created_at, updated_at
+        FROM quiz_games ORDER BY created_at DESC
+      `).all();
+      return json({
+        games: result.results.map(game => ({
+          ...game,
+          choices: JSON.parse(game.choices_json),
+        })),
+      });
+    } catch (error) {
+      console.error("Admin quiz list failed", error);
+      return json({ error: "Testlarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/games" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(
+      request, env, db, "games.manage",
+    );
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parseQuizInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    const id = crypto.randomUUID();
+    try {
+      await db.prepare(`
+        INSERT INTO quiz_games
+          (id, title, question, question_image_data, choices_json,
+           correct_choice_index, reward_upcoins, status, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        id,
+        input.title,
+        input.question,
+        input.questionImageData,
+        JSON.stringify(input.choices),
+        input.correctChoiceIndex,
+        input.reward,
+        input.status,
+        authorization.access.user.id,
+      ).run();
+      return json({ id }, 201);
+    } catch (error) {
+      console.error("Admin quiz creation failed", error);
+      return json({ error: "Test yaratilmadi" }, 500);
+    }
+  }
+
+  const adminGameMatch = path.match(/^\/api\/admin\/me\/games\/([0-9a-f-]{36})$/i);
+  if (adminGameMatch && request.method === "PUT") {
+    const authorization = await requireMiniAppPermission(
+      request, env, db, "games.manage",
+    );
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parseQuizInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    try {
+      const result = await db.prepare(`
+        UPDATE quiz_games SET title=?, question=?, question_image_data=?,
+          choices_json=?, correct_choice_index=?, reward_upcoins=?,
+          status=?, updated_at=?
+        WHERE id=?
+      `).bind(
+        input.title,
+        input.question,
+        input.questionImageData,
+        JSON.stringify(input.choices),
+        input.correctChoiceIndex,
+        input.reward,
+        input.status,
+        new Date().toISOString(),
+        adminGameMatch[1],
+      ).run();
+      if (result.meta.changes !== 1) return json({ error: "Test topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin quiz update failed", error);
+      return json({ error: "Test yangilanmadi" }, 500);
+    }
+  }
+
+  if (adminGameMatch && request.method === "DELETE") {
+    const authorization = await requireMiniAppPermission(
+      request, env, db, "games.manage",
+    );
+    if (authorization.response) return authorization.response;
+    try {
+      const results = await db.batch([
+        db.prepare("DELETE FROM quiz_winners WHERE game_id = ?")
+          .bind(adminGameMatch[1]),
+        db.prepare("DELETE FROM quiz_games WHERE id = ?")
+          .bind(adminGameMatch[1]),
+      ]);
+      if (results[1].meta.changes !== 1) return json({ error: "Test topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin quiz deletion failed", error);
+      return json({ error: "Test o'chirilmadi" }, 500);
     }
   }
 
@@ -2940,29 +4116,59 @@ async function handleRequest(request, env) {
       }
       const channelUsername = normalizeChannelUsername(body.channel_username);
       await inspectAdvertiserChannel(env, channelUsername);
+      const promoDiscount = await db.prepare(`
+        SELECT id, reward_value
+        FROM promo_redemptions
+        WHERE telegram_id = ? AND reward_type = 'discount_percent'
+          AND status = 'pending'
+        ORDER BY redeemed_at LIMIT 1
+      `).bind(telegramId).first();
+      const discountPercent = promoDiscount?.reward_value || 0;
+      const discountUpcoins = discountAmount(total, discountPercent);
+      const chargedUpcoins = total - discountUpcoins;
+      if (chargedUpcoins < 1) {
+        return json({
+          error: "100% chegirma bilan Stars invoice yaratib bo'lmaydi. UPcoin usulini tanlang.",
+        }, 409);
+      }
       const payload = `stars-order:${crypto.randomUUID()}`;
-      await db.batch([
-        db.prepare(`
-          INSERT INTO stars_order_payments
-            (invoice_payload, telegram_id, channel_username, subscribers,
-             per_subscriber_upcoins, total_upcoins, stars)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
-        `).bind(
+      const statements = [];
+      if (promoDiscount) {
+        statements.push(db.prepare(`
+          UPDATE promo_redemptions
+          SET status = 'consumed', consumed_at = ?
+          WHERE id = ? AND status = 'pending'
+        `).bind(new Date().toISOString(), promoDiscount.id));
+      }
+      statements.push(db.prepare(`
+        INSERT INTO stars_order_payments
+          (invoice_payload, telegram_id, channel_username, subscribers,
+           per_subscriber_upcoins, total_upcoins, stars, discount_upcoins,
+           discount_percent)
+        SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?
+        ${promoDiscount ? "WHERE changes() = 1" : ""}
+      `).bind(
           payload,
           telegramId,
           channelUsername,
           subscribers,
           perCoin,
           total,
-          total,
-        ),
-      ]);
+          chargedUpcoins,
+          discountUpcoins,
+          discountPercent,
+        ));
+      const results = await db.batch(statements);
+      if (results[results.length - 1].meta.changes !== 1) {
+        return json({ error: "Chegirma bilan Stars invoice'ini yaratib bo'lmadi" }, 409);
+      }
       return json({
         payload,
         title: "Buyurtma uchun to'lov",
-        description: `${total} UPcoin buyurtma to'lovi`,
-        stars: total,
+        description: `${chargedUpcoins} UPcoin buyurtma to'lovi`,
+        stars: chargedUpcoins,
         upcoins: total,
+        discount_upcoins: discountUpcoins,
       }, 201);
     } catch (error) {
       if (error.status) return json({ error: error.message }, error.status);
@@ -3137,7 +4343,7 @@ async function handleRequest(request, env) {
       if (claim.meta.changes !== 1) {
         return json({ ok: false, reason: "To'lov qayta ishlangan" }, 409);
       }
-      await db.batch([
+      const results = await db.batch([
         db.prepare(
           "UPDATE wallets SET balance=balance+?, updated_at=? WHERE telegram_id=?",
         ).bind(payment.upcoins, new Date().toISOString(), payment.telegram_id),
@@ -3215,5 +4421,128 @@ async function handleRequest(request, env) {
 export default {
   fetch(request, env) {
     return handleRequest(request, env);
+  },
+  async scheduled(_event, env) {
+    const db = env.DB;
+    const now = new Date();
+    const subscribers = await db.prepare(`
+      SELECT os.order_id, os.telegram_id, os.telegram_name, os.reward_upcoins,
+             os.left_at, os.rejoined_at, os.penalty_due_at, os.penalty_applied,
+             o.channel_username, o.telegram_id AS owner_telegram_id,
+             o.penalty_percent, o.penalty_destination, o.per_subscriber_upcoins
+      FROM order_subscribers os
+      JOIN orders o ON o.id = os.order_id
+      WHERE o.penalty_enabled = 1
+        AND os.telegram_id IS NOT NULL
+        AND o.status IN ('pending', 'processing')
+        AND (
+          os.left_at IS NULL
+          OR (os.penalty_due_at IS NOT NULL AND os.penalty_applied = 0)
+        )
+    `).all();
+
+    for (const subscriber of subscribers.results) {
+      let subscribed;
+      try {
+        subscribed = await isTelegramMember(
+          subscriber.channel_username,
+          subscriber.telegram_id,
+          env.BOT_TOKEN,
+        );
+      } catch (error) {
+        console.error("Cron subscriber membership check failed", error);
+        continue;
+      }
+      if (subscribed) {
+        if (subscriber.left_at && !subscriber.rejoined_at) {
+          await db.prepare(`
+            UPDATE order_subscribers
+            SET rejoined_at = ?, left_at = NULL, penalty_due_at = NULL
+            WHERE order_id = ? AND telegram_id = ?
+          `).bind(now.toISOString(), subscriber.order_id, subscriber.telegram_id).run();
+        }
+        continue;
+      }
+      if (!subscriber.left_at) {
+        await db.prepare(`
+          UPDATE order_subscribers
+          SET left_at = ?, penalty_due_at = ?
+          WHERE order_id = ? AND telegram_id = ?
+        `).bind(
+          now.toISOString(),
+          new Date(now.getTime() + 30 * 60 * 1000).toISOString(),
+          subscriber.order_id,
+          subscriber.telegram_id,
+        ).run();
+        continue;
+      }
+      if (
+        !subscriber.penalty_due_at ||
+        new Date(subscriber.penalty_due_at).getTime() > now.getTime() ||
+        subscriber.penalty_applied
+      ) {
+        continue;
+      }
+      const reward = Number(subscriber.reward_upcoins || subscriber.per_subscriber_upcoins);
+      const penalty = Math.ceil(reward * subscriber.penalty_percent / 100);
+      const wallet = await db.prepare(
+        "SELECT balance FROM wallets WHERE telegram_id = ?",
+      ).bind(subscriber.telegram_id).first();
+      if (!wallet || wallet.balance < penalty) continue;
+      const penaltyResults = await db.batch([
+        db.prepare(`
+          UPDATE wallets SET balance = balance - ?, updated_at = ?
+          WHERE telegram_id = ? AND balance >= ?
+            AND EXISTS (
+              SELECT 1 FROM order_subscribers
+              WHERE order_id = ? AND telegram_id = ? AND penalty_applied = 0
+                AND penalty_due_at IS NOT NULL AND penalty_due_at <= ?
+            )
+        `).bind(
+          penalty,
+          now.toISOString(),
+          subscriber.telegram_id,
+          penalty,
+          subscriber.order_id,
+          subscriber.telegram_id,
+          now.toISOString(),
+        ),
+        db.prepare(`
+          UPDATE order_subscribers
+          SET penalty_applied = 1
+          WHERE order_id = ? AND telegram_id = ? AND penalty_applied = 0
+            AND changes() = 1
+        `).bind(subscriber.order_id, subscriber.telegram_id),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT ?, ?, 'order_leave_penalty', ? WHERE changes() = 1
+        `).bind(
+          subscriber.telegram_id,
+          -penalty,
+          `order_leave_penalty:${subscriber.order_id}:${subscriber.telegram_id}`,
+        ),
+      ]);
+      if (penaltyResults[2].meta.changes !== 1) continue;
+      if (subscriber.penalty_destination === "extend") {
+        await db.prepare(`
+          UPDATE orders SET total_subscribers = total_subscribers + 1,
+                            total_upcoins = total_upcoins + ?
+          WHERE id = ? AND status IN ('pending', 'processing')
+        `).bind(reward, subscriber.order_id).run();
+      } else {
+        await db.prepare(`
+          UPDATE wallets SET balance = balance + ?, updated_at = ?
+          WHERE telegram_id = ?
+        `).bind(penalty, now.toISOString(), subscriber.owner_telegram_id).run();
+        await db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          VALUES (?, ?, 'leave_penalty_refund', ?)
+        `).bind(
+          subscriber.owner_telegram_id,
+          penalty,
+          `leave_penalty_refund:${subscriber.order_id}:${subscriber.telegram_id}`,
+        ).run();
+      }
+    }
   },
 };
