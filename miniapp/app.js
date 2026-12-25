@@ -26,6 +26,7 @@ const tabTitles = {
   create: "Buyurtma berish",
   history: "Buyurtmalar tarixi",
   profile: "Profil",
+  topup: "UPcoin narxlari",
   admin: "Admin Panel",
 };
 const languageNames = { uz: "O‘zbekcha", rus: "Русский", eng: "English" };
@@ -71,9 +72,14 @@ let adminOrderQuery = "";
 let adminOrderStatus = "";
 let adminOrderOffset = 0;
 let adminPayments = [];
+let adminPaymentRequests = [];
 let adminPaymentTotal = 0;
 let adminPaymentQuery = "";
 let adminPaymentOffset = 0;
+let topupOptions = { prices: {}, cards: [], pending_request: null };
+let adminCards = [];
+let adminPrices = {};
+let ordersView = "mine";
 let realtimeSocket = null;
 let realtimeReconnectTimer = null;
 let realtimeHeartbeatTimer = null;
@@ -169,7 +175,12 @@ function renderHome() {
     </section>
     <h2 class="section-title">So‘nggi buyurtmalar</h2>
     ${renderOrderList(allOrders.slice(0, 3), "Hozircha buyurtmalar yo‘q")}
+    ${renderFooter()}
   `;
+}
+
+function renderFooter() {
+  return `<footer class="app-footer">© 2026 FollowBuyurtma. UPDATE Inc.</footer>`;
 }
 
 function renderEventCards() {
@@ -190,21 +201,33 @@ function renderEventCards() {
 function renderContestCards() {
   if (!contests.length) return `<div class="empty">Hozircha tadbir yoki konkurs yo‘q.</div>`;
   return `<div class="contest-list">${contests.map(contest => {
-    const requiredChannels = contest.required_channels || [];
-    const optionalChannels = contest.optional_channels || [];
+    const requiredChannels = [
+      ...(contest.required_channels || []),
+      ...(contest.optional_channels || []),
+    ];
     const channels = requiredChannels.length
       ? `<div class="contest-channels"><strong>Majburiy obuna:</strong>${requiredChannels.map(channel =>
         `<a href="https://t.me/${encodeURIComponent(channel.slice(1))}" target="_blank" rel="noopener noreferrer">${escapeHtml(channel)}</a>`
       ).join("")}</div>`
-      : `<p class="form-hint">${optionalChannels.length ? "Majburiy obuna talab qilinmaydi" : "Obuna talabi yo‘q"}</p>`;
-    const optionalLinks = optionalChannels.length
-      ? `<div class="contest-channels"><strong>Ixtiyoriy obuna:</strong>${optionalChannels.map(channel =>
-        `<a href="https://t.me/${encodeURIComponent(channel.slice(1))}" target="_blank" rel="noopener noreferrer">${escapeHtml(channel)}</a>`
-      ).join("")}</div>`
-      : "";
-    const buttonText = contest.joined
+      : `<p class="form-hint">Obuna talabi yo‘q</p>`;
+    const isActive = contest.status === "active";
+    const participantLimitReached = contest.finish_type === "participants" &&
+      Number(contest.participant_count) >= Number(contest.participant_limit);
+    const buttonText = !isActive
+      ? "Yakunlangan"
+      : contest.joined
       ? "Qatnashyapsiz"
-      : contest.can_join ? "Konkursda qatnashish" : "Tez kunda boshlanadi";
+      : participantLimitReached
+        ? "Qatnashchilar soni to‘ldi"
+        : contest.can_join ? "Konkursda qatnashish" : "Tez kunda boshlanadi";
+    const winnerNames = (contest.winners || []).map((winner, index) =>
+      winner.username ? `@${winner.username}` : `G‘olib #${index + 1}`
+    );
+    const finishDescription = contest.finish_type === "time"
+      ? `Tugash vaqti: ${formatTashkent(contest.ends_at)}`
+      : contest.finish_type === "participants"
+        ? `Maqsad: ${Number(contest.participant_limit)} qatnashchi`
+        : "Admin yakunlaydi";
     return `
       <article class="contest-card" data-contest-id="${escapeHtml(contest.id)}">
         <div class="contest-title-row">
@@ -214,12 +237,18 @@ function renderContestCards() {
         <p>${escapeHtml(contest.description || "Tadbir haqida qo‘shimcha ma’lumot yo‘q.")}</p>
         <div class="contest-dates">
           <span>Boshlanishi: ${escapeHtml(formatTashkent(contest.starts_at))}</span>
-          <span>Tugashi: ${escapeHtml(formatTashkent(contest.ends_at))}</span>
+          <span>${escapeHtml(finishDescription)}</span>
+          <span>G‘oliblar: ${Number(contest.winner_count)}</span>
         </div>
         ${channels}
-        ${optionalLinks}
+        ${contest.status === "completed" ? `
+          <div class="contest-winners">
+            <strong>${winnerNames.length ? "Tasodifiy tanlangan g‘oliblar" : "G‘olib aniqlanmadi"}</strong>
+            ${winnerNames.length ? `<ol>${winnerNames.map(name => `<li>${escapeHtml(name)}</li>`).join("")}</ol>` : ""}
+          </div>
+        ` : ""}
         <button class="primary-button" type="button" data-join-contest
-          ${contest.joined || !contest.can_join ? "disabled" : ""}>
+          ${!isActive || contest.joined || !contest.can_join ? "disabled" : ""}>
           ${buttonText}
         </button>
         <div class="contest-message" aria-live="polite"></div>
@@ -379,43 +408,32 @@ function renderOrdersTab(mode) {
   const selected = isHistory
     ? allOrders.filter(order => ["completed", "cancelled"].includes(order.status))
     : allOrders.filter(order => ["pending", "processing"].includes(order.status));
-  const heading = isHistory ? "Sizning yakunlangan buyurtmalaringiz" : "Faol buyurtmalar";
-  const empty = isHistory ? "Buyurtmalar tarixi hozircha bo‘sh." : "Sizda faol buyurtma yo‘q.";
+  const heading = isHistory ? "Buyurtmalar tarixi" : "Buyurtmalar";
+  const empty = isHistory ? "Buyurtmalar tarixi hozircha bo‘sh." : "Faol buyurtmalar topilmadi.";
+  const selectedView = ordersView === "market" ? "market" : "mine";
   return `
     <h2 class="section-title">${heading}</h2>
+    ${!isHistory ? `
+      <div class="order-view-switch" role="tablist" aria-label="Buyurtmalar bo‘limi">
+        <button type="button" role="tab" data-orders-view="mine" aria-selected="${selectedView === "mine"}"
+          class="${selectedView === "mine" ? "active" : ""}">Mening buyurtmalarim <span>${selected.filter(order => ["pending", "processing"].includes(order.status)).length}</span></button>
+        <button type="button" role="tab" data-orders-view="market" aria-selected="${selectedView === "market"}"
+          class="${selectedView === "market" ? "active" : ""}">Obuna bo‘lish <span>${marketOrders.length}</span></button>
+      </div>
+    ` : ""}
     <label class="search">
       <input id="search" type="search"
-        placeholder="${isHistory ? "Buyurtma raqami bo‘yicha izlash" : "Kanal nomi yoki username"}"
+        placeholder="${isHistory ? "Buyurtma raqami bo‘yicha izlash" : selectedView === "mine" ? "Buyurtma raqami bo‘yicha izlash" : "Kanal nomi yoki username"}"
         aria-label="Buyurtmalarni qidirish">
     </label>
+    ${!isHistory && selectedView === "market"
+      ? `<p class="form-hint orders-help">Kanalga obuna bo‘ling va “Tekshirish”ni bosing. Mukofot tasdiqlangach balansga tushadi.</p>`
+      : ""}
     <div id="orderList">${isHistory
       ? renderOrderList(selected, empty)
-      : renderMarketplacePage(selected)}</div>
-  `;
-}
-
-function renderMarketplacePage(ownOrders, filter = "") {
-  return `
-    <section class="marketplace-section">
-      <div class="marketplace-heading">
-        <div>
-          <h3>Buyurtmalaringiz</h3>
-          <p>O‘zingiz yaratgan buyurtmalarni kuzating.</p>
-        </div>
-        <span class="section-count">${ownOrders.length}</span>
-      </div>
-      ${renderOrderList(ownOrders, "Sizda faol buyurtma yo‘q.", filter)}
-    </section>
-    <section class="marketplace-section">
-      <div class="marketplace-heading">
-        <div>
-          <h3>Obuna bo‘lish mumkin</h3>
-          <p>Obunani tekshirgandan so‘ng UPcoin balansingizga tushadi.</p>
-        </div>
-        <span class="section-count">${marketOrders.length}</span>
-      </div>
-      ${renderMarketplaceOrders(filter)}
-    </section>
+      : selectedView === "mine"
+        ? renderOrderList(selected, empty)
+        : renderMarketplaceOrders()}</div>
   `;
 }
 
@@ -526,6 +544,65 @@ function renderProfile() {
         <button class="secondary-button danger-button" type="button" data-delete-account>Akkauntni o‘chirish</button>
       </div>
     </section>
+    ${renderFooter()}
+  `;
+}
+
+function renderTopup() {
+  const prices = topupOptions.prices || {};
+  const unitPrice = currency => Number(prices[currency] || 0);
+  const availableCards = currency => (topupOptions.cards || [])
+    .filter(card => card.currency === currency && card.active);
+  const pending = topupOptions.pending_request;
+  const currencyLabel = { XTR: "Stars", UZS: "UZS", USD: "USD" };
+  const priceLabel = currency => {
+    const rate = unitPrice(currency);
+    if (!rate) return "Admin narxni sozlamagan";
+    if (currency === "USD") return `$${(rate / 100).toFixed(2)} / UPcoin`;
+    return `${rate} ${currencyLabel[currency]} / UPcoin`;
+  };
+  return `
+    <section class="hero">
+      <h2>UPcoin xarid qilish</h2>
+      <p>UPcoin yoki to‘lov miqdorini kiriting. Narxlar admin belgilagan tarif asosida hisoblanadi.</p>
+    </section>
+    <section class="topup-prices">
+      ${["XTR", "UZS", "USD"].map(currency => `
+        <div class="topup-price-row"><span>${currencyLabel[currency]}</span><strong>${escapeHtml(priceLabel(currency))}</strong></div>
+      `).join("")}
+    </section>
+    ${pending ? `
+      <div class="total-box">Sizda ${escapeHtml(currencyLabel[pending.currency] || pending.currency)} bo‘yicha to‘lov so‘rovi kutilyapti. Admin tasdiqlashi yoki rad etishigacha yangisini yubora olmaysiz.</div>
+    ` : ""}
+    <form class="topup-form form-card">
+      <label class="field"><span>To‘lov usuli</span>
+        <select name="currency">
+          <option value="XTR" ${unitPrice("XTR") > 0 ? "" : "disabled"}>Stars</option>
+          <option value="UZS" ${unitPrice("UZS") > 0 && availableCards("UZS").length ? "" : "disabled"}>UZS · karta</option>
+          <option value="USD" ${unitPrice("USD") > 0 && availableCards("USD").length ? "" : "disabled"}>USD · karta</option>
+        </select>
+      </label>
+      <label class="field"><span>UPcoin miqdori</span>
+        <input name="upcoins" type="number" min="1" max="1000000000" step="1" required>
+      </label>
+      <label class="field"><span>To‘lov miqdori</span>
+        <input name="amount" type="number" min="1" step="any" required>
+      </label>
+      <section class="topup-fiat-details" hidden>
+        <h3>To‘lov uchun karta</h3>
+        <div class="topup-cards"></div>
+        <label class="field"><span>Kartangiz oxirgi 4 raqami</span>
+          <input name="card_last4" type="text" inputmode="numeric" maxlength="4" pattern="[0-9]{4}">
+        </label>
+        <label class="field"><span>Izoh yoki qo‘shimcha ma’lumot (ixtiyoriy)</span>
+          <textarea name="details" rows="2" maxlength="500"></textarea>
+        </label>
+      </section>
+      <button class="primary-button" type="submit" ${pending ? "disabled" : ""}>
+        ${pending ? "So‘rov kutilmoqda" : "Davom etish"}
+      </button>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
   `;
 }
 
@@ -573,6 +650,7 @@ function adminSectionNav(active) {
   const canManageSubscriptions = profile?.admin_role === "super_admin" || permissions.includes("subscriptions.manage");
   const canManageOrders = can("orders.manage");
   const canManagePayments = can("payments.refund");
+  const canManagePricing = can("coins.manage");
   const item = (section, icon, label, allowed) => allowed
     ? `<button class="admin-nav-item ${active === section ? "active" : ""}" type="button"
         data-admin-section="${section}" ${active === section ? 'aria-current="page"' : ""}>
@@ -584,8 +662,10 @@ function adminSectionNav(active) {
       ${item("overview", "▦", "Dashboard", can("dashboard.view"))}
       ${item("orders", "◷", "Buyurtmalar", canManageOrders)}
       ${item("payments", "◈", "To‘lovlar", canManagePayments)}
+      ${item("cards", "▤", "Admin kartalari", canManagePayments)}
       ${item("users", "♙", "Foydalanuvchilar", canManageUsers)}
       ${item("coins", "✦", "UPcoin", canManageCoins)}
+      ${item("pricing", "¤", "UPcoin narxi", canManagePricing)}
       ${item("events", "✧", "Tadbirlar", canManageEvents)}
       ${item("contests", "♢", "Konkurslar", canManageContests)}
       ${item("promocodes", "⌁", "Promokodlar", canManagePromocodes)}
@@ -616,6 +696,11 @@ function localDateTime(value) {
 
 function renderContestForm(contest = null) {
   const id = contest?.id || "";
+  const finishType = contest?.finish_type || "time";
+  const channelList = [
+    ...(contest?.required_channels || contest?.channels || []),
+    ...(contest?.optional_channels || []),
+  ];
   return `
     <form class="contest-form form-card" data-contest-id="${escapeHtml(id)}">
       <h3>${contest ? "Konkursni tahrirlash" : "Yangi konkurs"}</h3>
@@ -625,21 +710,32 @@ function renderContestForm(contest = null) {
       <label class="field"><span>Tavsif</span>
         <textarea name="description" rows="3" maxlength="4000">${escapeHtml(contest?.description || "")}</textarea>
       </label>
-      <label class="field"><span>Majburiy obuna kanallari (@username, har qatorda bittadan)</span>
-        <textarea name="required_channels" rows="3" placeholder="@kanal1&#10;@guruh1">${escapeHtml((contest?.required_channels || contest?.channels || []).join("\n"))}</textarea>
-      </label>
-      <label class="field"><span>Ixtiyoriy obuna kanallari (@username, har qatorda bittadan)</span>
-        <textarea name="optional_channels" rows="3" placeholder="@tavsiya">${escapeHtml((contest?.optional_channels || []).join("\n"))}</textarea>
+      <label class="field"><span>Majburiy obuna kanallari va guruhlari (@username, har qatorda bittadan)</span>
+        <textarea name="required_channels" rows="3" placeholder="@kanal1&#10;@guruh1">${escapeHtml(channelList.join("\n"))}</textarea>
       </label>
       <div class="date-fields">
         <label class="field"><span>Boshlanishi</span><input name="starts_at" type="datetime-local" value="${localDateTime(contest?.starts_at)}"></label>
-        <label class="field"><span>Tugashi</span><input name="ends_at" type="datetime-local" value="${localDateTime(contest?.ends_at)}"></label>
+        <label class="field"><span>G‘oliblar soni</span><input name="winner_count" type="number" min="1" max="1000" step="1" value="${Number(contest?.winner_count || 1)}" required></label>
       </div>
+      <label class="field"><span>Konkurs qanday tugaydi?</span>
+        <select name="finish_type">
+          <option value="time" ${finishType === "time" ? "selected" : ""}>Belgilangan sana va vaqtda</option>
+          <option value="participants" ${finishType === "participants" ? "selected" : ""}>Qatnashchilar soniga yetganda</option>
+          <option value="manual" ${finishType === "manual" ? "selected" : ""}>Faqat admin qo‘lda tugatadi</option>
+        </select>
+      </label>
+      <label class="field contest-time-field" ${finishType === "time" ? "" : "hidden"}>
+        <span>Tugash sanasi va vaqti</span>
+        <input name="ends_at" type="datetime-local" value="${localDateTime(contest?.ends_at)}" ${finishType === "time" ? "required" : ""}>
+      </label>
+      <label class="field contest-participant-limit-field" ${finishType === "participants" ? "" : "hidden"}>
+        <span>Konkursni tugatadigan qatnashchilar soni</span>
+        <input name="participant_limit" type="number" min="1" max="1000000000" step="1" value="${contest?.participant_limit || ""}" ${finishType === "participants" ? "required" : ""}>
+      </label>
       <label class="field"><span>Holati</span>
         <select name="status">
           <option value="draft" ${contest?.status === "draft" ? "selected" : ""}>Qoralama</option>
           <option value="active" ${!contest || contest.status === "active" ? "selected" : ""}>Faol</option>
-          <option value="completed" ${contest?.status === "completed" ? "selected" : ""}>Yakunlangan</option>
           <option value="cancelled" ${contest?.status === "cancelled" ? "selected" : ""}>Bekor qilingan</option>
         </select>
       </label>
@@ -655,8 +751,31 @@ function renderContestForm(contest = null) {
 function renderAdminContests() {
   const cards = adminContests.map(contest => `
     <details class="admin-editor">
-      <summary>${escapeHtml(contest.title)} <span>${escapeHtml(statusNames[contest.status] || contest.status)}</span></summary>
-      ${renderContestForm(contest)}
+      <summary>${escapeHtml(contest.title)} <span>${escapeHtml(statusNames[contest.status] || contest.status)} · ${Number(contest.participant_count || 0)} qatnashchi</span></summary>
+      <div class="admin-contest-details">
+        <p class="form-hint">G‘oliblar: ${Number(contest.winner_count || 1)} · ${escapeHtml(
+          contest.finish_type === "time"
+            ? `Sana-vaqt: ${formatTashkent(contest.ends_at)}`
+            : contest.finish_type === "participants"
+              ? `Maqsad: ${Number(contest.participant_limit)} qatnashchi`
+              : "Admin qo‘lda tugatadi",
+        )}</p>
+        ${contest.status === "active" ? `
+          <button class="secondary-button danger-button" type="button" data-finish-contest="${escapeHtml(contest.id)}">
+            Konkursni hozir tugatish va g‘oliblarni tanlash
+          </button>
+        ` : ""}
+        ${contest.status === "completed" ? `
+          <div class="contest-winners">
+            <strong>${contest.winners?.length ? "Tanlangan g‘oliblar" : "Qatnashchilar bo‘lmagani uchun g‘olib aniqlanmadi"}</strong>
+            ${contest.winners?.length ? `<ol>${contest.winners.map(winner =>
+              `<li>${escapeHtml(winner.username ? `@${winner.username}` : winner.first_name || winner.telegram_id)} · ${escapeHtml(winner.telegram_id)}</li>`
+            ).join("")}</ol>` : ""}
+          </div>
+          <button class="secondary-button danger-button" type="button" data-delete-contest="${escapeHtml(contest.id)}">Konkursni o‘chirish</button>
+        ` : renderContestForm(contest)}
+        <div class="form-message" aria-live="polite"></div>
+      </div>
     </details>
   `).join("");
   return `
@@ -776,6 +895,13 @@ function renderPromoForm(promo = null) {
       <label class="field"><span>Sovg‘a tavsifi (sovg‘a turi uchun)</span>
         <textarea name="gift_description" rows="2" maxlength="200">${escapeHtml(promo?.gift_description || "")}</textarea>
       </label>
+      <label class="field"><span>Jami foydalanish limiti (bo‘sh qoldirilsa — cheksiz)</span>
+        <input name="max_uses" type="number" min="1" max="1000000000" step="1"
+          value="${promo?.max_uses == null ? "" : Number(promo.max_uses)}">
+      </label>
+      <label class="field"><span>Amal qilish muddati (bo‘sh qoldirilsa — muddatsiz)</span>
+        <input name="expires_at" type="datetime-local" value="${localDateTime(promo?.expires_at)}">
+      </label>
       <label class="field"><span>Holati</span>
         <select name="status">
           <option value="active" ${!promo || promo.status === "active" ? "selected" : ""}>Faol</option>
@@ -794,7 +920,7 @@ function renderPromoForm(promo = null) {
 function renderAdminPromocodes() {
   const cards = adminPromoCodes.map(promo => `
     <details class="admin-editor">
-      <summary>${escapeHtml(promo.code)} <span>${escapeHtml(promo.status)}</span></summary>
+      <summary>${escapeHtml(promo.code)} <span>${Number(promo.used_count || 0)} / ${promo.max_uses == null ? "∞" : Number(promo.max_uses)} · ${escapeHtml(promo.status)}</span></summary>
       ${renderPromoForm(promo)}
     </details>
   `).join("");
@@ -1135,6 +1261,32 @@ function renderAdminOrders() {
 }
 
 function renderAdminPayments() {
+  const requestCards = adminPaymentRequests.map(request => `
+    <article class="admin-payment-card">
+      <div class="admin-order-heading">
+        <div>
+          <span class="eyebrow">Karta so‘rovi · ${escapeHtml(request.currency)}</span>
+          <h3>${escapeHtml(request.first_name || request.username || request.telegram_id)}</h3>
+        </div>
+        <span class="status-pill status-${escapeHtml(request.status)}">${escapeHtml(request.status)}</span>
+      </div>
+      <div class="admin-order-details">
+        <span>Telegram ID: ${escapeHtml(request.telegram_id)}</span>
+        <span>To‘lov: ${request.currency === "USD" ? `$${(Number(request.amount_minor) / 100).toFixed(2)}` : `${Number(request.amount_minor)} UZS`}</span>
+        <span>UPcoin: ${Number(request.upcoins)}</span>
+        <span>Karta oxiri: ${escapeHtml(request.card_last4)}</span>
+        <span>Yuborildi: ${escapeHtml(formatTashkent(request.created_at))}</span>
+      </div>
+      ${request.details ? `<p class="form-hint">${escapeHtml(request.details)}</p>` : ""}
+      ${request.status === "pending" ? `
+        <div class="form-actions">
+          <button class="primary-button" type="button" data-decide-topup="${escapeHtml(request.id)}" data-decision="approve">Tasdiqlash</button>
+          <button class="secondary-button danger-button" type="button" data-decide-topup="${escapeHtml(request.id)}" data-decision="reject">Rad etish</button>
+        </div>
+        <div class="form-message" aria-live="polite"></div>
+      ` : ""}
+    </article>
+  `).join("");
   const rows = adminPayments.map(payment => `
     <article class="admin-payment-card">
       <div class="admin-order-heading">
@@ -1164,7 +1316,9 @@ function renderAdminPayments() {
     <section class="admin-page">
       <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
       ${adminSectionNav("payments")}
-      ${adminPageHeader("To‘lovlar", "Stars to‘lovlari va qaytarilgan mablag‘lar tarixini ko‘ring.")}
+      ${adminPageHeader("To‘lovlar", "Karta orqali yuborilgan UPcoin so‘rovlarini tasdiqlang yoki rad eting; Stars tarixini ham ko‘ring.")}
+      <h3 class="section-title">Karta orqali to‘lov so‘rovlari</h3>
+      ${requestCards || `<div class="empty">Kutilayotgan to‘lov so‘rovlari yo‘q.</div>`}
       <form class="admin-payment-search search">
         <input name="query" type="search" placeholder="User, Telegram ID yoki tranzaksiya bo‘yicha qidirish" value="${escapeHtml(adminPaymentQuery)}">
         <button class="secondary-button" type="submit">Qidirish</button>
@@ -1174,6 +1328,56 @@ function renderAdminPayments() {
       ${adminPaymentOffset < adminPaymentTotal
         ? `<button class="secondary-button" type="button" data-load-more-admin-payments>Yana yuklash</button>`
         : ""}
+    </section>
+  `;
+}
+
+function renderAdminCards() {
+  const cards = adminCards.map(card => `
+    <article class="admin-payment-card">
+      <div class="admin-order-heading">
+        <h3>${escapeHtml(card.cardholder)}</h3>
+        <span class="status-pill">${escapeHtml(card.currency)} · ${card.active ? "Faol" : "O‘chiq"}</span>
+      </div>
+      <p>${escapeHtml(card.card_number)}</p>
+      <button class="secondary-button" type="button" data-toggle-card="${Number(card.id)}" data-active="${card.active ? "1" : "0"}">
+        ${card.active ? "O‘chirish" : "Faollashtirish"}
+      </button>
+    </article>
+  `).join("");
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("cards")}
+      ${adminPageHeader("Admin kartalari", "Karta raqami, egasi va qabul qilinadigan valyutani belgilang.") }
+      <form class="admin-card-form form-card">
+        <label class="field"><span>Karta raqami</span><input name="card_number" inputmode="numeric" maxlength="32" required></label>
+        <label class="field"><span>Karta egasi</span><input name="cardholder" maxlength="100" required></label>
+        <label class="field"><span>To‘lov usuli</span>
+          <select name="currency"><option value="UZS">UZS</option><option value="USD">USD</option></select>
+        </label>
+        <button class="primary-button" type="submit">Karta qo‘shish</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+      ${cards || `<div class="empty">Admin kartalari kiritilmagan.</div>`}
+    </section>
+  `;
+}
+
+function renderAdminPricing() {
+  const prices = adminPrices || {};
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("pricing")}
+      ${adminPageHeader("UPcoin narxlari", "Har bir UPcoin uchun Stars, UZS va USD tariflarini o‘rnating. 0 tarif usulni vaqtincha o‘chiradi.") }
+      <form class="admin-pricing-form form-card">
+        <label class="field"><span>1 UPcoin uchun Stars</span><input name="XTR" type="number" min="0" step="1" value="${Number(prices.XTR || 0)}" required></label>
+        <label class="field"><span>1 UPcoin uchun UZS</span><input name="UZS" type="number" min="0" step="1" value="${Number(prices.UZS || 0)}" required></label>
+        <label class="field"><span>1 UPcoin uchun USD (sentda, masalan 1 = $0.01)</span><input name="USD" type="number" min="0" step="1" value="${Number(prices.USD || 0)}" required></label>
+        <button class="primary-button" type="submit">Narxlarni saqlash</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
     </section>
   `;
 }
@@ -1312,6 +1516,8 @@ function renderAdminPanel() {
   if (adminSection === "coins") return renderAdminCoins();
   if (adminSection === "orders") return renderAdminOrders();
   if (adminSection === "payments") return renderAdminPayments();
+  if (adminSection === "cards") return renderAdminCards();
+  if (adminSection === "pricing") return renderAdminPricing();
   if (adminSection === "contests") return renderAdminContests();
   if (adminSection === "events") return renderAdminEvents();
   if (adminSection === "promocodes") return renderAdminPromocodes();
@@ -1386,8 +1592,15 @@ function renderAdminPanel() {
 
 function render() {
   pageTitle.textContent = tabTitles[activeTab];
-  document.getElementById("headerBalance").textContent =
-    `${Number(profile?.balance || 0)} UPcoin`;
+  const headerBalance = document.getElementById("headerBalance");
+  const balanceText = headerBalance?.querySelector("span");
+  if (balanceText) balanceText.textContent = `${Number(profile?.balance || 0)} UPcoin`;
+  const headerUsername = document.getElementById("headerUsername");
+  if (headerUsername) {
+    const username = profile?.username ? `@${profile.username}` : profile?.first_name || "Telegram user";
+    headerUsername.textContent = username;
+    headerUsername.title = username;
+  }
   navItems.forEach(item => {
     const active = item.dataset.tab === activeTab;
     item.classList.toggle("active", active);
@@ -1413,6 +1626,7 @@ function render() {
   }
   if (activeTab === "create") page.innerHTML = `${subscriptionPrompt}${renderCreateOrder()}`;
   if (activeTab === "profile") page.innerHTML = `${subscriptionPrompt}${renderProfile()}`;
+  if (activeTab === "topup") page.innerHTML = `${subscriptionPrompt}${renderTopup()}`;
   if (activeTab === "admin") page.innerHTML = renderAdminPanel();
 
   if (notice) {
@@ -1421,6 +1635,8 @@ function render() {
   bindTabActions();
   bindOrderDetails();
   bindSearch();
+  bindOrderViewSwitch();
+  bindTopupForm();
   bindOrderForm();
   bindMarketplaceVerification();
   bindAdminForms();
@@ -1495,8 +1711,10 @@ async function openAdminPanel() {
     ["overview", "dashboard.view"],
     ["orders", "orders.manage"],
     ["payments", "payments.refund"],
+    ["cards", "payments.refund"],
     ["users", "users.manage"],
     ["coins", "coins.manage"],
+    ["pricing", "coins.manage"],
     ["events", "events.manage"],
     ["contests", "contests.manage"],
     ["promocodes", "promocodes.manage"],
@@ -1530,6 +1748,10 @@ async function openAdminSection(section) {
     } else if (section === "payments") {
       adminPaymentQuery = "";
       await loadAdminPayments(true);
+    } else if (section === "cards") {
+      adminCards = (await api("/api/admin/me/payment-cards")).cards;
+    } else if (section === "pricing") {
+      adminPrices = (await api("/api/admin/me/upcoin-prices")).prices;
     } else if (section === "users") {
       adminUserQuery = "";
       adminUserOffset = 0;
@@ -1601,13 +1823,113 @@ async function loadAdminPayments(reset = false) {
     offset: String(adminPaymentOffset),
     limit: "50",
   });
-  const result = await api(`/api/admin/me/payments?${params}`);
+  const [result, requests] = await Promise.all([
+    api(`/api/admin/me/payments?${params}`),
+    reset ? api("/api/admin/me/upcoin-requests") : Promise.resolve({ requests: adminPaymentRequests }),
+  ]);
   adminPaymentTotal = Number(result.total);
   adminPaymentOffset = Number(result.offset) + result.payments.length;
   adminPayments = reset ? result.payments : [...adminPayments, ...result.payments];
+  adminPaymentRequests = requests.requests;
+}
+
+async function loadTopupOptions() {
+  topupOptions = await api("/api/me/upcoin-options");
 }
 
 function bindAdminForms() {
+  page.querySelectorAll("[data-decide-topup]").forEach(button => {
+    button.addEventListener("click", async () => {
+      const card = button.closest(".admin-payment-card");
+      const message = card.querySelector(".form-message");
+      button.disabled = true;
+      message.textContent = "";
+      try {
+        await api(`/api/admin/me/upcoin-requests/${encodeURIComponent(button.dataset.decideTopup)}`, {
+          method: "POST",
+          body: JSON.stringify({ decision: button.dataset.decision }),
+        });
+        notice = button.dataset.decision === "approve"
+          ? "UPcoin to‘lovi tasdiqlandi."
+          : "To‘lov so‘rovi rad etildi.";
+        await loadAdminPayments(true);
+        render();
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelector(".admin-card-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = form.querySelector(".form-message");
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      await api("/api/admin/me/payment-cards", {
+        method: "POST",
+        body: JSON.stringify({
+          card_number: form.elements.card_number.value.trim(),
+          cardholder: form.elements.cardholder.value.trim(),
+          currency: form.elements.currency.value,
+        }),
+      });
+      adminCards = (await api("/api/admin/me/payment-cards")).cards;
+      render();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
+  page.querySelectorAll("[data-toggle-card]").forEach(button => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/payment-cards/${button.dataset.toggleCard}`, {
+          method: "POST",
+          body: JSON.stringify({ active: button.dataset.active !== "1" }),
+        });
+        adminCards = (await api("/api/admin/me/payment-cards")).cards;
+        render();
+      } catch (error) {
+        adminError = error.message;
+        render();
+      }
+    });
+  });
+
+  page.querySelector(".admin-pricing-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = form.querySelector(".form-message");
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const prices = Object.fromEntries(["XTR", "UZS", "USD"].map(currency => [
+        currency,
+        Number(form.elements[currency].value),
+      ]));
+      await api("/api/admin/me/upcoin-prices", {
+        method: "PUT",
+        body: JSON.stringify({ prices }),
+      });
+      adminPrices = prices;
+      notice = "UPcoin narxlari saqlandi.";
+      render();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
   page.querySelectorAll(".admin-order-form").forEach(form => {
     form.addEventListener("submit", async event => {
       event.preventDefault();
@@ -2141,6 +2463,12 @@ function bindPromoForms() {
         reward_type: rewardType,
         reward_value: rewardType === "gift" ? null : Number(form.elements.reward_value.value),
         gift_description: form.elements.gift_description.value,
+        max_uses: form.elements.max_uses.value
+          ? Number(form.elements.max_uses.value)
+          : null,
+        expires_at: form.elements.expires_at.value
+          ? new Date(form.elements.expires_at.value).toISOString()
+          : null,
         status: form.elements.status.value,
       };
       const promoId = form.dataset.promoId;
@@ -2172,9 +2500,12 @@ function bindPromoForms() {
         notice = "Promokod o‘chirildi.";
         await openAdminSection("promocodes");
       } catch (error) {
-        const message = button.closest("form").querySelector(".form-message");
-        message.textContent = error.message;
-        message.className = "form-message error";
+        const message = button.closest("form")?.querySelector(".form-message") ||
+          button.closest(".admin-contest-details")?.querySelector(".form-message");
+        if (message) {
+          message.textContent = error.message;
+          message.className = "form-message error";
+        }
         button.disabled = false;
       }
     });
@@ -2401,10 +2732,13 @@ function bindContestJoin() {
       button.disabled = true;
       message.textContent = "";
       try {
-        await api(`/api/me/contests/${encodeURIComponent(card.dataset.contestId)}/join`, {
+        const result = await api(`/api/me/contests/${encodeURIComponent(card.dataset.contestId)}/join`, {
           method: "POST",
           body: "{}",
         });
+        notice = result.completed
+          ? `Qatnashchilar soni to‘ldi. ${result.winners.length} ta g‘olib tasodifiy tanlandi.`
+          : "Konkursda qatnashishingiz tasdiqlandi.";
         await loadData();
         render();
       } catch (error) {
@@ -2425,6 +2759,18 @@ function confirmDelete(message) {
 
 function bindContestForms() {
   page.querySelectorAll(".contest-form").forEach(form => {
+    const finishTypeSelect = form.elements.finish_type;
+    const timeField = form.querySelector(".contest-time-field");
+    const participantLimitField = form.querySelector(".contest-participant-limit-field");
+    const updateFinishFields = () => {
+      const finishType = finishTypeSelect.value;
+      timeField.hidden = finishType !== "time";
+      timeField.querySelector("input").required = finishType === "time";
+      participantLimitField.hidden = finishType !== "participants";
+      participantLimitField.querySelector("input").required = finishType === "participants";
+    };
+    finishTypeSelect.addEventListener("change", updateFinishFields);
+    updateFinishFields();
     form.addEventListener("submit", async event => {
       event.preventDefault();
       const message = form.querySelector(".form-message");
@@ -2436,9 +2782,13 @@ function bindContestForms() {
         title: form.elements.title.value,
         description: form.elements.description.value,
         required_channels: form.elements.required_channels.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean),
-        optional_channels: form.elements.optional_channels.value.split(/[\n,]/).map(value => value.trim()).filter(Boolean),
         starts_at: dateToIso(form.elements.starts_at.value),
         ends_at: dateToIso(form.elements.ends_at.value),
+        finish_type: form.elements.finish_type.value,
+        participant_limit: form.elements.participant_limit.value
+          ? Number(form.elements.participant_limit.value)
+          : null,
+        winner_count: Number(form.elements.winner_count.value),
         status: form.elements.status.value,
       };
       const contestId = form.dataset.contestId;
@@ -2473,7 +2823,33 @@ function bindContestForms() {
         notice = "Konkurs o‘chirildi.";
         await openAdminSection("contests");
       } catch (error) {
-        const message = button.closest("form").querySelector(".form-message");
+        const message = button.closest("form")?.querySelector(".form-message") ||
+          button.closest(".admin-contest-details")?.querySelector(".form-message");
+        if (message) {
+          message.textContent = error.message;
+          message.className = "form-message error";
+        }
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-finish-contest]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Konkursni hozir tugatib, tasodifiy g‘oliblarni aniqlaysizmi?")) return;
+      button.disabled = true;
+      const message = button.closest(".admin-contest-details").querySelector(".form-message");
+      message.textContent = "";
+      try {
+        const result = await api(
+          `/api/admin/me/contests/${encodeURIComponent(button.dataset.finishContest)}/finish`,
+          { method: "POST", body: "{}" },
+        );
+        notice = result.winners.length
+          ? `Konkurs yakunlandi. ${result.winners.length} ta g‘olib tasodifiy tanlandi.`
+          : "Konkurs yakunlandi, ammo qatnashchilar yo‘q edi.";
+        await openAdminSection("contests");
+      } catch (error) {
         message.textContent = error.message;
         message.className = "form-message error";
         button.disabled = false;
@@ -2690,9 +3066,148 @@ function bindSearch() {
       : allOrders.filter(order => ["pending", "processing"].includes(order.status));
     page.querySelector("#orderList").innerHTML = activeTab === "history"
       ? renderOrderList(selected, "Buyurtmalar tarixi hozircha bo‘sh.", search.value)
-      : renderMarketplacePage(selected, search.value);
+      : ordersView === "market"
+        ? renderMarketplaceOrders(search.value)
+        : renderOrderList(selected, "Faol buyurtmalar topilmadi.", search.value);
     bindOrderDetails();
     bindMarketplaceVerification();
+  });
+}
+
+function bindOrderViewSwitch() {
+  page.querySelectorAll("[data-orders-view]").forEach(button => {
+    button.addEventListener("click", () => {
+      ordersView = button.dataset.ordersView === "market" ? "market" : "mine";
+      render();
+    });
+  });
+}
+
+function bindTopupForm() {
+  const form = page.querySelector(".topup-form");
+  if (!form) return;
+  const currencySelect = form.elements.currency;
+  const upcoinsInput = form.elements.upcoins;
+  const amountInput = form.elements.amount;
+  const fiatDetails = form.querySelector(".topup-fiat-details");
+  const cardsContainer = form.querySelector(".topup-cards");
+  const unitPrice = currency => Number(topupOptions.prices?.[currency] || 0);
+  const updateCurrencyDetails = () => {
+    const currency = currencySelect.value;
+    const cards = (topupOptions.cards || []).filter(card => card.currency === currency && card.active);
+    const isFiat = currency === "UZS" || currency === "USD";
+    fiatDetails.hidden = !isFiat;
+    cardsContainer.innerHTML = cards.map(card => `
+      <div class="topup-card">
+        <strong>${escapeHtml(card.card_number)}</strong>
+        <span>${escapeHtml(card.cardholder)} · ${escapeHtml(card.currency)}</span>
+      </div>
+    `).join("") || `<p class="form-hint">Bu usul uchun faol karta sozlanmagan.</p>`;
+    amountInput.step = currency === "USD" ? "0.01" : "1";
+    amountInput.min = currency === "USD" ? "0.01" : "1";
+    form.elements.card_last4.required = isFiat;
+  };
+  currencySelect.addEventListener("change", () => {
+    updateCurrencyDetails();
+    const rate = unitPrice(currencySelect.value);
+    if (rate && Number.isSafeInteger(Number(upcoinsInput.value))) {
+      updateAmountFromCoins();
+    }
+  });
+  const updateAmountFromCoins = () => {
+    const currency = currencySelect.value;
+    const rate = unitPrice(currency);
+    const count = Number(upcoinsInput.value);
+    if (!rate || !Number.isSafeInteger(count) || count < 1) {
+      amountInput.value = "";
+      return;
+    }
+    const amountMinor = count * rate;
+    amountInput.value = currency === "USD" ? (amountMinor / 100).toFixed(2) : String(amountMinor);
+  };
+  const updateCoinsFromAmount = () => {
+    const currency = currencySelect.value;
+    const rate = unitPrice(currency);
+    const amount = Number(amountInput.value);
+    if (!rate || !Number.isFinite(amount) || amount <= 0) {
+      upcoinsInput.value = "";
+      return;
+    }
+    const amountMinor = currency === "USD" ? Math.round(amount * 100) : amount;
+    upcoinsInput.value = Number.isSafeInteger(amountMinor) && amountMinor % rate === 0
+      ? String(amountMinor / rate)
+      : "";
+  };
+  upcoinsInput.addEventListener("input", updateAmountFromCoins);
+  amountInput.addEventListener("input", updateCoinsFromAmount);
+  updateCurrencyDetails();
+  if (unitPrice(currencySelect.value)) updateAmountFromCoins();
+
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    const currency = currencySelect.value;
+    const count = Number(upcoinsInput.value);
+    const amount = Number(amountInput.value);
+    const rate = unitPrice(currency);
+    if (!rate || !Number.isSafeInteger(count) || count < 1 ||
+        !Number.isFinite(amount) || amount <= 0 ||
+        (currency === "USD" ? Math.round(amount * 100) : amount) !== count * rate) {
+      message.textContent = "UPcoin va to‘lov miqdori tarifga mos, musbat qiymat bo‘lishi kerak.";
+      message.className = "form-message error";
+      return;
+    }
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      if (currency === "XTR") {
+        const result = await api("/api/me/upcoin-stars", {
+          method: "POST",
+          body: JSON.stringify({ upcoins: count }),
+        });
+        if (typeof tg?.openInvoice !== "function") {
+          throw new Error("Telegram Stars to‘lovini Mini App ichida ochib bo‘lmadi.");
+        }
+        tg.openInvoice(result.invoice_url, status => {
+          if (status === "paid") {
+            message.textContent = "To‘lov bajarildi. Balans yangilanmoqda.";
+            message.className = "form-message";
+            void loadData().then(render).catch(error => {
+              message.textContent = error.message;
+              message.className = "form-message error";
+            });
+          } else {
+            button.disabled = false;
+            if (status === "failed") {
+              message.textContent = "To‘lov amalga oshmadi. Qayta urinib ko‘ring.";
+              message.className = "form-message error";
+            }
+          }
+        });
+      } else {
+        const result = await api("/api/me/upcoin-requests", {
+          method: "POST",
+          body: JSON.stringify({
+            currency,
+            upcoins: count,
+            amount_minor: currency === "USD" ? Math.round(amount * 100) : amount,
+            card_last4: form.elements.card_last4.value.trim(),
+            details: form.elements.details.value.trim(),
+          }),
+        });
+        topupOptions.pending_request = result.request;
+        await loadTopupOptions();
+        notice = result.notified_admins > 0
+          ? "To‘lov so‘rovi yuborildi va adminlarga Telegram orqali xabar berildi."
+          : "So‘rov saqlandi, ammo admin bot xabari yuborilmadi. U admin panelida ko‘rinadi.";
+        render();
+      }
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
   });
 }
 
@@ -2787,6 +3302,7 @@ async function loadData() {
     subscriptionsData,
     promoResult,
     gameResult,
+    topupResult,
   ] = await Promise.all([
     api("/api/me/orders"),
     api("/api/me/marketplace"),
@@ -2797,18 +3313,22 @@ async function loadData() {
     api("/api/me/subscriptions"),
     api("/api/me/promocodes"),
     api("/api/me/games"),
+    api("/api/me/upcoin-options"),
   ]);
   allOrders = ordersData.orders;
   marketOrders = marketplaceData.orders;
   profile = profileData.profile;
   const headerBalance = document.getElementById("headerBalance");
-  if (headerBalance) headerBalance.textContent = `${Number(profile.balance || 0)} UPcoin`;
+  if (headerBalance?.querySelector("span")) {
+    headerBalance.querySelector("span").textContent = `${Number(profile.balance || 0)} UPcoin`;
+  }
   referralData = referralStats;
   events = eventData.events;
   contests = contestData.contests;
   globalSubscriptions = subscriptionsData.channels;
   promoData = promoResult;
   games = gameResult.games;
+  topupOptions = topupResult;
 }
 
 function setRealtimeStatus(online) {

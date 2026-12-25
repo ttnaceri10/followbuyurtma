@@ -252,6 +252,38 @@ class D1Client:
         except ValueError:
             return False
 
+    def validate_upcoin_stars_payment(
+        self,
+        telegram_id: int,
+        payload: str,
+        stars: int,
+        currency: str,
+    ) -> bool:
+        result = self._request(
+            "POST",
+            "/api/payments/validate",
+            json={
+                "telegram_id": telegram_id,
+                "payload": payload,
+                "stars": stars,
+                "currency": currency,
+            },
+        )
+        return result.get("valid") is True
+
+    def decide_upcoin_request(
+        self,
+        request_id: str,
+        telegram_id: int,
+        decision: str,
+    ) -> bool:
+        result = self._request(
+            "POST",
+            f"/api/bot/upcoin-requests/{quote(request_id, safe='')}/decision",
+            json={"telegram_id": telegram_id, "decision": decision},
+        )
+        return result.get("ok") is True
+
     def update_order_progress(self, order_id: int, completed: int, status: str) -> bool:
         try:
             self._request(

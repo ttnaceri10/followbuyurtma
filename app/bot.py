@@ -695,6 +695,25 @@ def build_bot(settings: Settings, repository: Repository):
                     error_message=localized(await user_language(user.id), "order_failed"),
                 )
                 return
+        elif query.invoice_payload.startswith("upcoin-topup:"):
+            validate_payment = getattr(repository, "validate_upcoin_stars_payment", None)
+            try:
+                valid = callable(validate_payment) and await _repository_call(
+                    validate_payment,
+                    user.id,
+                    query.invoice_payload,
+                    query.total_amount,
+                    query.currency,
+                )
+            except (ValueError, httpx.HTTPError):
+                logger.exception("Could not validate UPcoin Stars payment for user %s", user.id)
+                valid = False
+            if not valid:
+                await query.answer(
+                    ok=False,
+                    error_message=localized(await user_language(user.id), "generic_error"),
+                )
+                return
         await query.answer(ok=True)
 
     @router.message(F.successful_payment)
@@ -1126,6 +1145,37 @@ def build_bot(settings: Settings, repository: Repository):
                 resize_keyboard=True,
             )
         await message.answer(response, reply_markup=markup)
+
+    @router.callback_query(F.data.startswith("upcoin_request:"))
+    async def decide_upcoin_payment_request(callback: CallbackQuery) -> None:
+        user = callback.from_user
+        parts = (callback.data or "").split(":", 2)
+        if len(parts) != 3 or parts[1] not in {"approve", "reject"}:
+            await callback.answer("To‘lov so‘rovi noto‘g‘ri.", show_alert=True)
+            return
+        decide_request = getattr(repository, "decide_upcoin_request", None)
+        try:
+            updated = callable(decide_request) and await _repository_call(
+                decide_request,
+                parts[2],
+                user.id,
+                parts[1],
+            )
+        except (ValueError, httpx.HTTPError):
+            logger.exception("Could not process UPcoin request decision by admin %s", user.id)
+            await callback.answer("Qarorni saqlab bo‘lmadi. Qayta urinib ko‘ring.", show_alert=True)
+            return
+        if not updated:
+            await callback.answer("So‘rov allaqachon ko‘rib chiqilgan.", show_alert=True)
+            return
+        if callback.message:
+            try:
+                await callback.message.edit_reply_markup(reply_markup=None)
+            except TelegramAPIError:
+                logger.exception("Could not remove processed UPcoin request buttons")
+        await callback.answer(
+            "To‘lov tasdiqlandi." if parts[1] == "approve" else "To‘lov rad etildi.",
+        )
 
     @router.callback_query(F.data.startswith("verify_order:"))
     async def verify_order_subscription(callback: CallbackQuery) -> None:

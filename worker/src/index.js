@@ -231,6 +231,95 @@ async function requireMiniAppPermission(request, env, db, permission) {
     if (error.status === 401 || error.status === 403) {
       return { response: json({ error: error.message }, error.status) };
     }
+
+    async function decideUpcoinRequest(db, requestId, decision, adminId) {
+      const now = new Date().toISOString();
+      if (decision === "reject") {
+        const result = await db.prepare(`
+          UPDATE upcoin_payment_requests
+          SET status = 'rejected', decided_by = ?, decided_at = ?
+          WHERE id = ? AND status = 'pending'
+        `).bind(adminId, now, requestId).run();
+        if (result.meta.changes !== 1) return null;
+        return await db.prepare(
+          "SELECT telegram_id, currency, upcoins FROM upcoin_payment_requests WHERE id = ?",
+        ).bind(requestId).first();
+      }
+
+      const results = await db.batch([
+        db.prepare(`
+          UPDATE upcoin_payment_requests
+          SET status = 'approved', decided_by = ?, decided_at = ?
+          WHERE id = ? AND status = 'pending'
+            AND EXISTS (
+              SELECT 1 FROM wallets
+              WHERE wallets.telegram_id = upcoin_payment_requests.telegram_id
+            )
+        `).bind(adminId, now, requestId),
+        db.prepare(`
+          UPDATE wallets
+          SET balance = balance + (
+            SELECT upcoins FROM upcoin_payment_requests WHERE id = ?
+          ), updated_at = ?
+          WHERE telegram_id = (
+            SELECT telegram_id FROM upcoin_payment_requests WHERE id = ?
+          ) AND changes() = 1
+        `).bind(requestId, now, requestId),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT telegram_id, upcoins, 'manual_topup', id
+          FROM upcoin_payment_requests WHERE id = ? AND changes() = 1
+        `).bind(requestId),
+      ]);
+      if (results[0].meta.changes !== 1) return null;
+      if (results[1].meta.changes !== 1 || results[2].meta.changes !== 1) {
+        throw new Error("Approved top-up could not be credited atomically");
+      }
+      return await db.prepare(
+        "SELECT telegram_id, currency, upcoins FROM upcoin_payment_requests WHERE id = ?",
+      ).bind(requestId).first();
+    }
+
+    async function notifyTopupAdmins(db, env, paymentRequest) {
+      const administrators = await db.prepare(
+        "SELECT telegram_id, role FROM administrators",
+      ).all();
+      let sent = 0;
+      for (const administrator of administrators.results) {
+        if (!requirePermission({
+          administrator,
+          permissions: await getRolePermissions(db, administrator.role),
+        }, "payments.refund")) continue;
+        const amount = paymentRequest.currency === "USD"
+          ? `$${(paymentRequest.amount_minor / 100).toFixed(2)}`
+          : `${paymentRequest.amount_minor} UZS`;
+        const message = [
+          "Yangi UPcoin to‘lov so‘rovi",
+          `Foydalanuvchi: ${paymentRequest.first_name || paymentRequest.username || paymentRequest.telegram_id}`,
+          `Telegram ID: ${paymentRequest.telegram_id}`,
+          `To‘lov miqdori: ${amount}`,
+          `Karta oxirgi 4 raqami: ${paymentRequest.card_last4}`,
+          `UPcoin: ${paymentRequest.upcoins}`,
+          paymentRequest.details ? `Izoh: ${paymentRequest.details}` : "",
+        ].filter(Boolean).join("\n");
+        try {
+          await telegramApi(env, "sendMessage", {
+            chat_id: administrator.telegram_id,
+            text: message,
+            reply_markup: {
+              inline_keyboard: [[
+                { text: "Tasdiqlash", callback_data: `upcoin_request:approve:${paymentRequest.id}` },
+                { text: "Rad etish", callback_data: `upcoin_request:reject:${paymentRequest.id}` },
+              ]],
+            },
+          });
+          sent += 1;
+        } catch (error) {
+          console.error(`Could not notify payment admin ${administrator.telegram_id}`, error);
+        }
+      }
+      return sent;
+    }
     console.error("Mini App admin authorization failed", error);
     return { response: json({ error: "Admin vakolatini aniqlab bo'lmadi" }, 500) };
   }
@@ -250,17 +339,63 @@ function requirePermission(access, permission) {
   );
 }
 
-function parseContestInput(body) {
+function secureRandomIndex(maximum) {
+  if (!Number.isSafeInteger(maximum) || maximum < 1 || maximum > 0x1_0000_0000) {
+    throw new RangeError("Random selection limit is invalid");
+  }
+  const range = 0x1_0000_0000;
+  const ceiling = range - (range % maximum);
+  const value = new Uint32Array(1);
+  do {
+    crypto.getRandomValues(value);
+  } while (value[0] >= ceiling);
+  return value[0] % maximum;
+}
+
+export function selectContestWinners(participants, winnerCount) {
+  if (!Number.isSafeInteger(winnerCount) || winnerCount < 1) {
+    throw new RangeError("Winner count must be a positive integer");
+  }
+  const selectedCount = Math.min(winnerCount, participants.length);
+  const pool = [...participants];
+  for (let index = 0; index < selectedCount; index += 1) {
+    const selectedIndex = index + secureRandomIndex(pool.length - index);
+    [pool[index], pool[selectedIndex]] = [pool[selectedIndex], pool[index]];
+  }
+  return pool.slice(0, selectedCount);
+}
+
+export function parseContestInput(body) {
   const title = typeof body.title === "string" ? body.title.trim() : "";
   const description = typeof body.description === "string" ? body.description.trim() : "";
   const status = body.status || "draft";
   const requiredChannels = body.required_channels || body.channels || [];
   const optionalChannels = body.optional_channels || [];
+  const finishType = body.finish_type ||
+    (body.ends_at ? "time" : body.participant_limit ? "participants" : "manual");
+  const participantLimit = body.participant_limit == null || body.participant_limit === ""
+    ? null
+    : Number(body.participant_limit);
+  const winnerCount = Number(body.winner_count ?? 1);
   if (!title || title.length > 120 || description.length > 4000) {
     throw authError("Konkurs nomi yoki tavsifi noto'g'ri", 400);
   }
-  if (!CONTEST_STATUSES.includes(status)) {
+  if (!["draft", "active", "cancelled"].includes(status)) {
     throw authError("Konkurs holati noto'g'ri", 400);
+  }
+  if (!["time", "participants", "manual"].includes(finishType)) {
+    throw authError("Konkurs tugash usuli noto'g'ri", 400);
+  }
+  if (!Number.isSafeInteger(winnerCount) || winnerCount < 1 || winnerCount > 1000) {
+    throw authError("G'oliblar soni 1-1000 oralig'ida bo'lishi kerak", 400);
+  }
+  if (finishType === "participants" &&
+      (!Number.isSafeInteger(participantLimit) || participantLimit < 1 ||
+       participantLimit > 1_000_000_000)) {
+    throw authError("Qatnashchilar soni musbat butun son bo'lishi kerak", 400);
+  }
+  if (finishType === "participants" && winnerCount > participantLimit) {
+    throw authError("G'oliblar soni qatnashchilar limitidan ko'p bo'lmasligi kerak", 400);
   }
   if (!Array.isArray(requiredChannels) || !Array.isArray(optionalChannels) ||
       requiredChannels.length + optionalChannels.length > 20) {
@@ -284,7 +419,10 @@ function parseContestInput(body) {
     return date.toISOString();
   };
   const startsAt = parseDate(body.starts_at);
-  const endsAt = parseDate(body.ends_at);
+  const endsAt = finishType === "time" ? parseDate(body.ends_at) : null;
+  if (finishType === "time" && !endsAt) {
+    throw authError("Tugash sanasi va vaqtini kiriting", 400);
+  }
   if (startsAt && endsAt && new Date(endsAt) < new Date(startsAt)) {
     throw authError("Tugash sanasi boshlanish sanasidan oldin bo'lmasligi kerak", 400);
   }
@@ -292,10 +430,13 @@ function parseContestInput(body) {
     title,
     description,
     status,
-    requiredChannels: normalizedRequiredChannels,
-    optionalChannels: normalizedOptionalChannels,
+    requiredChannels: [...normalizedRequiredChannels, ...normalizedOptionalChannels],
+    optionalChannels: [],
     startsAt,
     endsAt,
+    finishType,
+    participantLimit: finishType === "participants" ? participantLimit : null,
+    winnerCount,
   };
 }
 
@@ -340,7 +481,7 @@ function parseEventInput(body) {
   return { title, description, status, startsAt, endsAt, imageData };
 }
 
-function parsePromoInput(body) {
+export function parsePromoInput(body) {
   const code = typeof body.code === "string" ? body.code.trim().toUpperCase() : "";
   const rewardType = body.reward_type;
   const status = body.status || "active";
@@ -348,6 +489,18 @@ function parsePromoInput(body) {
   const giftDescription = typeof body.gift_description === "string"
     ? body.gift_description.trim()
     : "";
+  const maxUses = body.max_uses == null || body.max_uses === ""
+    ? null
+    : Number(body.max_uses);
+  const expiresAtValue = typeof body.expires_at === "string" ? body.expires_at.trim() : "";
+  const expiresAtDate = expiresAtValue ? new Date(expiresAtValue) : null;
+  if (maxUses !== null &&
+      (!Number.isSafeInteger(maxUses) || maxUses < 1 || maxUses > 1_000_000_000)) {
+    throw authError("Promokod foydalanish limiti musbat butun son bo'lishi kerak", 400);
+  }
+  if (expiresAtDate && !Number.isFinite(expiresAtDate.getTime())) {
+    throw authError("Promokod amal qilish muddati noto'g'ri", 400);
+  }
   if (!/^[A-Z0-9_-]{3,32}$/.test(code)) {
     throw authError("Promokod 3-32 ta harf, raqam, _ yoki - dan iborat bo'lishi kerak", 400);
   }
@@ -371,6 +524,8 @@ function parsePromoInput(body) {
     rewardValue: rewardType === "gift" ? null : rewardValue,
     giftDescription: rewardType === "gift" ? giftDescription : null,
     status,
+    maxUses,
+    expiresAt: expiresAtDate ? expiresAtDate.toISOString() : null,
   };
 }
 
@@ -718,12 +873,75 @@ async function readContestChannels(db, contestId) {
     FROM contest_channels WHERE contest_id = ? ORDER BY id
   `).bind(contestId).all();
   return {
-    requiredChannels: result.results
-      .filter(channel => channel.subscription_type === "required")
-      .map(channel => channel.chat_username),
-    optionalChannels: result.results
-      .filter(channel => channel.subscription_type === "optional")
-      .map(channel => channel.chat_username),
+    requiredChannels: result.results.map(channel => channel.chat_username),
+    optionalChannels: [],
+  };
+}
+
+async function readContestWinners(db, contestId) {
+  const result = await db.prepare(`
+    SELECT winners.position, winners.telegram_id,
+           users.username, users.first_name
+    FROM contest_winners AS winners
+    JOIN users ON users.telegram_id = winners.telegram_id
+    WHERE winners.contest_id = ?
+    ORDER BY winners.position
+  `).bind(contestId).all();
+  return result.results;
+}
+
+async function finishContest(db, contestId, allowManual = false) {
+  const contest = await db.prepare(`
+    SELECT id, finish_type, ends_at, participant_limit, winner_count
+    FROM contests WHERE id = ? AND status = 'active'
+  `).bind(contestId).first();
+  if (!contest) return null;
+
+  const participants = await db.prepare(`
+    SELECT participants.telegram_id
+    FROM contest_participants AS participants
+    JOIN users ON users.telegram_id = participants.telegram_id
+    WHERE participants.contest_id = ? AND users.status = 'active'
+    ORDER BY participants.id
+  `).bind(contestId).all();
+  const winners = selectContestWinners(
+    participants.results,
+    Number(contest.winner_count),
+  );
+  const now = new Date().toISOString();
+  const statements = [
+    db.prepare(`
+      UPDATE contests
+      SET status = 'completed', completed_at = ?, updated_at = ?
+      WHERE id = ? AND status = 'active'
+        AND (
+          ? = 1
+          OR (finish_type = 'time' AND ends_at IS NOT NULL AND ends_at <= ?)
+          OR (
+            finish_type = 'participants'
+            AND participant_limit IS NOT NULL
+            AND (SELECT COUNT(*) FROM contest_participants WHERE contest_id = ?) >= participant_limit
+          )
+        )
+    `).bind(now, now, contestId, Number(allowManual), now, contestId),
+    ...winners.map((winner, index) => db.prepare(`
+      INSERT INTO contest_winners (contest_id, position, telegram_id, selected_at)
+      SELECT ?, ?, ?, ?
+      WHERE changes() = 1
+        AND EXISTS (
+          SELECT 1 FROM contests
+          WHERE id = ? AND status = 'completed' AND completed_at = ?
+        )
+    `).bind(contestId, index + 1, winner.telegram_id, now, contestId, now)),
+  ];
+  const results = await db.batch(statements);
+  if (results[0].meta.changes !== 1) return null;
+  if (results.slice(1).some(result => result.meta.changes !== 1)) {
+    throw new Error("Contest winners could not be saved atomically");
+  }
+  return {
+    completed: true,
+    winners: await readContestWinners(db, contestId),
   };
 }
 
@@ -1878,10 +2096,20 @@ async function handleRequest(request, env) {
       return json({ error: "Promokod formati noto'g'ri" }, 400);
     }
     const promo = await db.prepare(`
-      SELECT id, reward_type, reward_value, gift_description
+      SELECT promo_codes.id, promo_codes.reward_type, promo_codes.reward_value,
+             promo_codes.gift_description, promo_codes.max_uses, promo_codes.expires_at,
+             (SELECT COUNT(*) FROM promo_redemptions
+              WHERE promo_code_id = promo_codes.id) AS used_count
       FROM promo_codes WHERE code = ? AND status = 'active'
     `).bind(code).first();
     if (!promo) return json({ error: "Promokod topilmadi yoki faol emas" }, 404);
+    const now = new Date().toISOString();
+    if (promo.expires_at && promo.expires_at <= now) {
+      return json({ error: "Promokodning amal qilish muddati tugagan" }, 410);
+    }
+    if (promo.max_uses != null && Number(promo.used_count) >= Number(promo.max_uses)) {
+      return json({ error: "Promokod foydalanish limitiga yetgan" }, 409);
+    }
 
     const redemptionId = crypto.randomUUID();
     const reference = `promo:${redemptionId}`;
@@ -1894,7 +2122,14 @@ async function handleRequest(request, env) {
              gift_description, status)
           SELECT ?, ?, ?, ?, ?, ?, ?
           WHERE EXISTS (
-            SELECT 1 FROM promo_codes WHERE id = ? AND status = 'active'
+            SELECT 1 FROM promo_codes
+            WHERE id = ? AND status = 'active'
+              AND (expires_at IS NULL OR expires_at > ?)
+              AND (
+                max_uses IS NULL
+                OR (SELECT COUNT(*) FROM promo_redemptions
+                    WHERE promo_code_id = promo_codes.id) < max_uses
+              )
           )
             AND NOT EXISTS (
               SELECT 1 FROM promo_redemptions
@@ -1909,6 +2144,7 @@ async function handleRequest(request, env) {
           promo.gift_description,
           redemptionStatus,
           promo.id,
+          now,
           promo.id,
           user.id,
         ),
@@ -1927,6 +2163,26 @@ async function handleRequest(request, env) {
       }
       const results = await db.batch(statements);
       if (results[0].meta.changes !== 1) {
+        const latest = await db.prepare(`
+          SELECT promo_codes.status, promo_codes.expires_at, promo_codes.max_uses,
+                 (SELECT COUNT(*) FROM promo_redemptions
+                  WHERE promo_code_id = promo_codes.id) AS used_count,
+                 EXISTS (
+                   SELECT 1 FROM promo_redemptions
+                   WHERE promo_code_id = promo_codes.id AND telegram_id = ?
+                 ) AS already_used
+          FROM promo_codes WHERE promo_codes.id = ?
+        `).bind(user.id, promo.id).first();
+        if (latest?.already_used) {
+          return json({ error: "Bu promokoddan avval foydalangansiz" }, 409);
+        }
+        if (latest?.expires_at && latest.expires_at <= now) {
+          return json({ error: "Promokodning amal qilish muddati tugagan" }, 410);
+        }
+        if (latest?.max_uses != null &&
+            Number(latest.used_count) >= Number(latest.max_uses)) {
+          return json({ error: "Promokod foydalanish limitiga yetgan" }, 409);
+        }
         return json({ error: "Bu promokoddan avval foydalangansiz" }, 409);
       }
       if (promo.reward_type === "upcoins") {
@@ -2204,6 +2460,176 @@ async function handleRequest(request, env) {
     } catch (error) {
       console.error("Quiz answer reward failed", error);
       return json({ error: "Test mukofotini berib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/upcoin-options" && request.method === "GET") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    try {
+      const [pricesResult, cardsResult, pendingRequest] = await Promise.all([
+        db.prepare("SELECT currency, amount_per_upcoin FROM upcoin_prices").all(),
+        db.prepare(`
+          SELECT id, currency, card_number, cardholder, active
+          FROM admin_payment_cards WHERE active = 1 ORDER BY id
+        `).all(),
+        db.prepare(`
+          SELECT id, currency, amount_minor, upcoins, status, created_at
+          FROM upcoin_payment_requests
+          WHERE telegram_id = ? AND status = 'pending'
+        `).bind(user.id).first(),
+      ]);
+      const prices = Object.fromEntries(
+        pricesResult.results.map(row => [row.currency, Number(row.amount_per_upcoin)]),
+      );
+      return json({
+        prices,
+        cards: cardsResult.results.map(card => ({ ...card, active: Boolean(card.active) })),
+        pending_request: pendingRequest || null,
+      });
+    } catch (error) {
+      console.error("UPcoin purchase options could not be loaded", error);
+      return json({ error: "UPcoin narxlarini olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/upcoin-stars" && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const upcoins = Number(body?.upcoins);
+    if (!Number.isSafeInteger(upcoins) || upcoins < 1 || upcoins > 1_000_000_000) {
+      return json({ error: "UPcoin miqdori noto'g'ri" }, 400);
+    }
+    try {
+      const price = await db.prepare(
+        "SELECT amount_per_upcoin FROM upcoin_prices WHERE currency = 'XTR'",
+      ).first();
+      const stars = upcoins * Number(price?.amount_per_upcoin || 0);
+      if (!Number.isSafeInteger(stars) || stars < 1 || stars > 2_000_000_000) {
+        return json({ error: "Stars narxi sozlanmagan yoki miqdor juda katta" }, 400);
+      }
+      const payload = `upcoin-topup:${crypto.randomUUID()}`;
+      await db.prepare(`
+        INSERT INTO payments
+          (telegram_id, package_id, invoice_payload, stars, upcoins, status)
+        VALUES (?, NULL, ?, ?, ?, 'pending')
+      `).bind(user.id, payload, stars, upcoins).run();
+      const invoiceUrl = await telegramApi(env, "createInvoiceLink", {
+        title: `${upcoins} UPcoin`,
+        description: `UPcoin balansini ${upcoins} UPcoin'ga oshirish`,
+        payload,
+        provider_token: "",
+        currency: "XTR",
+        prices: [{ label: `${upcoins} UPcoin`, amount: stars }],
+      });
+      return json({ invoice_url: invoiceUrl, stars, upcoins }, 201);
+    } catch (error) {
+      console.error("Could not create Stars UPcoin invoice", error);
+      return json({ error: "Stars to'lov havolasini yaratib bo'lmadi" }, 502);
+    }
+  }
+
+  if (path === "/api/me/upcoin-requests" && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const currency = body?.currency;
+    const upcoins = Number(body?.upcoins);
+    const amountMinor = Number(body?.amount_minor);
+    const cardLast4 = typeof body?.card_last4 === "string" ? body.card_last4.trim() : "";
+    const details = typeof body?.details === "string" ? body.details.trim() : "";
+    if (!["UZS", "USD"].includes(currency) ||
+        !Number.isSafeInteger(upcoins) || upcoins < 1 || upcoins > 1_000_000_000 ||
+        !Number.isSafeInteger(amountMinor) || amountMinor < 1 ||
+        !/^\d{4}$/.test(cardLast4) || details.length > 500) {
+      return json({ error: "To'lov ma'lumotlari noto'g'ri" }, 400);
+    }
+    try {
+      const [rate, card] = await Promise.all([
+        db.prepare(
+          "SELECT amount_per_upcoin FROM upcoin_prices WHERE currency = ?",
+        ).bind(currency).first(),
+        db.prepare(`
+          SELECT id FROM admin_payment_cards
+          WHERE currency = ? AND active = 1 LIMIT 1
+        `).bind(currency).first(),
+      ]);
+      const expectedAmount = upcoins * Number(rate?.amount_per_upcoin || 0);
+      if (!rate || expectedAmount < 1 || !Number.isSafeInteger(expectedAmount)) {
+        return json({ error: "Bu valyuta uchun UPcoin narxi sozlanmagan" }, 400);
+      }
+      if (!card) return json({ error: "Bu usul uchun faol admin kartasi yo'q" }, 400);
+      if (amountMinor !== expectedAmount) {
+        return json({ error: "To'lov miqdori joriy UPcoin tarifiga mos emas" }, 400);
+      }
+      const id = crypto.randomUUID();
+      const inserted = await db.prepare(`
+        INSERT INTO upcoin_payment_requests
+          (id, telegram_id, currency, amount_minor, upcoins, card_last4, details)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        id,
+        user.id,
+        currency,
+        amountMinor,
+        upcoins,
+        cardLast4,
+        details || null,
+      ).run();
+      if (inserted.meta.changes !== 1) throw new Error("Payment request was not saved");
+      const paymentRequest = await db.prepare(`
+        SELECT request.*, users.username, users.first_name
+        FROM upcoin_payment_requests AS request
+        JOIN users ON users.telegram_id = request.telegram_id
+        WHERE request.id = ?
+      `).bind(id).first();
+      let notifiedAdmins = 0;
+      try {
+        notifiedAdmins = await notifyTopupAdmins(db, env, paymentRequest);
+      } catch (error) {
+        console.error("UPcoin payment request admin notification failed", error);
+      }
+      await notifyRealtimeUser(env, user.id);
+      return json({
+        request: {
+          id,
+          currency,
+          amount_minor: amountMinor,
+          upcoins,
+          status: "pending",
+          created_at: paymentRequest.created_at,
+        },
+        notified_admins: notifiedAdmins,
+      }, 201);
+    } catch (error) {
+      if (/idx_upcoin_requests_one_pending_per_user|UNIQUE constraint failed/i.test(error.message)) {
+        return json({ error: "Sizda allaqachon kutilayotgan to'lov so'rovi bor" }, 409);
+      }
+      console.error("UPcoin payment request creation failed", error);
+      return json({ error: "To'lov so'rovini yuborib bo'lmadi" }, 500);
     }
   }
 
@@ -2853,6 +3279,7 @@ async function handleRequest(request, env) {
         return json({ error: "Foydalanuvchi bloklangan" }, 403);
       }
       const now = new Date().toISOString();
+      const completedSince = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
       const result = await db.prepare(`
         SELECT contests.*,
                EXISTS (
@@ -2862,17 +3289,26 @@ async function handleRequest(request, env) {
                (SELECT COUNT(*) FROM contest_participants
                 WHERE contest_id = contests.id) AS participant_count
         FROM contests
-        WHERE status = 'active' AND (ends_at IS NULL OR ends_at >= ?)
-        ORDER BY CASE WHEN starts_at IS NULL THEN 0 ELSE 1 END, starts_at, id DESC
-      `).bind(user.id, now).all();
+        WHERE (status = 'active' AND (ends_at IS NULL OR ends_at >= ?))
+           OR (status = 'completed' AND completed_at >= ?)
+        ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END,
+                 CASE WHEN starts_at IS NULL THEN 0 ELSE 1 END, starts_at, id DESC
+      `).bind(user.id, now, completedSince).all();
       const contests = await Promise.all(result.results.map(async contest => {
-        const channels = await readContestChannels(db, contest.id);
+        const [channels, winners] = await Promise.all([
+          readContestChannels(db, contest.id),
+          readContestWinners(db, contest.id),
+        ]);
+        const hasRoom = contest.finish_type !== "participants" ||
+          Number(contest.participant_count) < Number(contest.participant_limit);
         return {
           ...contest,
           joined: Boolean(contest.joined),
-          can_join: !contest.starts_at || contest.starts_at <= now,
+          can_join: contest.status === "active" && hasRoom &&
+            (!contest.starts_at || contest.starts_at <= now),
           required_channels: channels.requiredChannels,
           optional_channels: channels.optionalChannels,
+          winners,
         };
       }));
       return json({ contests });
@@ -2897,12 +3333,13 @@ async function handleRequest(request, env) {
     if (await isUserBanned(db, user.id)) {
       return json({ error: "Foydalanuvchi bloklangan" }, 403);
     }
+    const joinRequestedAt = new Date().toISOString();
     const contest = await db.prepare(`
-      SELECT id, starts_at, ends_at
+      SELECT id, starts_at, ends_at, finish_type, participant_limit
       FROM contests
       WHERE id = ? AND status = 'active'
-        AND (ends_at IS NULL OR ends_at >= ?)
-    `).bind(joinContestMatch[1], new Date().toISOString()).first();
+        AND (finish_type != 'time' OR ends_at > ?)
+    `).bind(joinContestMatch[1], joinRequestedAt).first();
     if (!contest) return json({ error: "Konkurs topilmadi yoki yakunlangan" }, 404);
     if (contest.starts_at && contest.starts_at > new Date().toISOString()) {
       return json({ error: "Konkurs hali boshlanmagan" }, 409);
@@ -2940,9 +3377,39 @@ async function handleRequest(request, env) {
     try {
       const result = await db.prepare(`
         INSERT OR IGNORE INTO contest_participants (contest_id, telegram_id)
-        VALUES (?, ?)
-      `).bind(contest.id, user.id).run();
-      return json({ joined: true, already_joined: result.meta.changes === 0 });
+        SELECT ?, ?
+        WHERE EXISTS (
+          SELECT 1 FROM contests
+          WHERE id = ? AND status = 'active'
+            AND (
+              finish_type != 'participants'
+              OR (SELECT COUNT(*) FROM contest_participants WHERE contest_id = ?) < participant_limit
+            )
+          AND (finish_type != 'time' OR ends_at > ?)
+        )
+      `).bind(contest.id, user.id, contest.id, contest.id, joinRequestedAt).run();
+      if (result.meta.changes !== 1) {
+        const existing = await db.prepare(`
+          SELECT 1 FROM contest_participants
+          WHERE contest_id = ? AND telegram_id = ?
+        `).bind(contest.id, user.id).first();
+        if (existing) return json({ joined: true, already_joined: true });
+        return json({ error: "Konkurs qatnashchilar soniga yetdi yoki yakunlandi" }, 409);
+      }
+      const count = await db.prepare(
+        "SELECT COUNT(*) AS total FROM contest_participants WHERE contest_id = ?",
+      ).bind(contest.id).first();
+      let completion = null;
+      if (contest.finish_type === "participants" &&
+          Number(count.total) >= Number(contest.participant_limit)) {
+        completion = await finishContest(db, contest.id);
+      }
+      return json({
+        joined: true,
+        already_joined: false,
+        completed: Boolean(completion),
+        winners: completion?.winners || [],
+      });
     } catch (error) {
       console.error("Contest participation write failed", error);
       return json({ error: "Konkursda qatnashishni saqlab bo'lmadi" }, 500);
@@ -3113,6 +3580,187 @@ async function handleRequest(request, env) {
     } catch (error) {
       console.error("Admin payment list failed", error);
       return json({ error: "To'lovlarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/upcoin-requests" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(request, env, db, "payments.refund");
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await db.prepare(`
+        SELECT requests.id, requests.telegram_id, requests.currency,
+               requests.amount_minor, requests.upcoins, requests.card_last4,
+               requests.details, requests.status, requests.created_at,
+               requests.decided_at, users.username, users.first_name
+        FROM upcoin_payment_requests AS requests
+        JOIN users ON users.telegram_id = requests.telegram_id
+        ORDER BY CASE requests.status WHEN 'pending' THEN 0 ELSE 1 END,
+                 requests.created_at DESC
+        LIMIT 200
+      `).all();
+      return json({ requests: result.results });
+    } catch (error) {
+      console.error("Admin UPcoin request list failed", error);
+      return json({ error: "To'lov so'rovlarini olib bo'lmadi" }, 500);
+    }
+  }
+
+  const adminUpcoinRequestMatch = path.match(
+    /^\/api\/admin\/me\/upcoin-requests\/([0-9a-f-]{36})$/i,
+  );
+  if (adminUpcoinRequestMatch && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "payments.refund");
+    if (authorization.response) return authorization.response;
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    if (!["approve", "reject"].includes(body?.decision)) {
+      return json({ error: "To'lov qarori noto'g'ri" }, 400);
+    }
+    try {
+      const result = await decideUpcoinRequest(
+        db,
+        adminUpcoinRequestMatch[1],
+        body.decision,
+        authorization.access.user.id,
+      );
+      if (!result) return json({ error: "Kutilayotgan to'lov so'rovi topilmadi" }, 409);
+      await notifyRealtimeUser(env, result.telegram_id);
+      try {
+        await telegramApi(env, "sendMessage", {
+          chat_id: result.telegram_id,
+          text: body.decision === "approve"
+            ? `To‘lovingiz tasdiqlandi. Balansingizga ${result.upcoins} UPcoin qo‘shildi.`
+            : "UPcoin to‘lov so‘rovingiz rad etildi. Qo‘shimcha ma’lumot uchun administratorga murojaat qiling.",
+        });
+      } catch (error) {
+        console.error(`Could not notify user ${result.telegram_id} about top-up decision`, error);
+      }
+      return json({ ok: true, upcoins: result.upcoins });
+    } catch (error) {
+      console.error("Admin could not decide UPcoin request", error);
+      return json({ error: "To'lov so'roviga qaror berib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/upcoin-prices" &&
+      (request.method === "GET" || request.method === "PUT")) {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    if (request.method === "GET") {
+      try {
+        const result = await db.prepare(
+          "SELECT currency, amount_per_upcoin FROM upcoin_prices",
+        ).all();
+        return json({
+          prices: Object.fromEntries(result.results.map(row => [
+            row.currency,
+            Number(row.amount_per_upcoin),
+          ])),
+        });
+      } catch (error) {
+        console.error("Admin UPcoin prices could not be loaded", error);
+        return json({ error: "UPcoin narxlarini olib bo'lmadi" }, 500);
+      }
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const prices = body?.prices;
+    if (!prices || !["XTR", "UZS", "USD"].every(currency =>
+      Number.isSafeInteger(Number(prices[currency])) &&
+      Number(prices[currency]) >= 0 &&
+      Number(prices[currency]) <= 2_000_000_000
+    )) {
+      return json({ error: "UPcoin tariflari noto'g'ri" }, 400);
+    }
+    try {
+      await db.batch(["XTR", "UZS", "USD"].map(currency => db.prepare(`
+        INSERT INTO upcoin_prices (currency, amount_per_upcoin, updated_at)
+        VALUES (?, ?, ?)
+        ON CONFLICT(currency) DO UPDATE SET
+          amount_per_upcoin = excluded.amount_per_upcoin,
+          updated_at = excluded.updated_at
+      `).bind(currency, Number(prices[currency]), new Date().toISOString())));
+      return json({ ok: true, prices });
+    } catch (error) {
+      console.error("Admin could not update UPcoin prices", error);
+      return json({ error: "UPcoin narxlarini saqlab bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/payment-cards" &&
+      (request.method === "GET" || request.method === "POST")) {
+    const authorization = await requireMiniAppPermission(request, env, db, "payments.refund");
+    if (authorization.response) return authorization.response;
+    if (request.method === "GET") {
+      try {
+        const result = await db.prepare(`
+          SELECT id, currency, card_number, cardholder, active, created_at
+          FROM admin_payment_cards ORDER BY id DESC
+        `).all();
+        return json({
+          cards: result.results.map(card => ({ ...card, active: Boolean(card.active) })),
+        });
+      } catch (error) {
+        console.error("Admin payment cards could not be loaded", error);
+        return json({ error: "Admin kartalarini olib bo'lmadi" }, 500);
+      }
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const cardNumber = typeof body?.card_number === "string"
+      ? body.card_number.replace(/[\s-]/g, "")
+      : "";
+    const cardholder = typeof body?.cardholder === "string" ? body.cardholder.trim() : "";
+    if (!["UZS", "USD"].includes(body?.currency) ||
+        !/^\d{12,19}$/.test(cardNumber) || !cardholder || cardholder.length > 100) {
+      return json({ error: "Karta ma'lumotlari noto'g'ri" }, 400);
+    }
+    try {
+      await db.prepare(`
+        INSERT INTO admin_payment_cards (currency, card_number, cardholder)
+        VALUES (?, ?, ?)
+      `).bind(body.currency, cardNumber, cardholder).run();
+      return json({ ok: true }, 201);
+    } catch (error) {
+      console.error("Admin payment card could not be created", error);
+      return json({ error: "Admin kartasini saqlab bo'lmadi" }, 500);
+    }
+  }
+
+  const adminCardMatch = path.match(/^\/api\/admin\/me\/payment-cards\/(\d+)$/);
+  if (adminCardMatch && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "payments.refund");
+    if (authorization.response) return authorization.response;
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    if (typeof body?.active !== "boolean") {
+      return json({ error: "Karta holati noto'g'ri" }, 400);
+    }
+    try {
+      const result = await db.prepare(
+        "UPDATE admin_payment_cards SET active = ? WHERE id = ?",
+      ).bind(Number(body.active), Number(adminCardMatch[1])).run();
+      if (result.meta.changes !== 1) return json({ error: "Karta topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin payment card could not be updated", error);
+      return json({ error: "Admin kartasini yangilab bo'lmadi" }, 500);
     }
   }
 
@@ -3566,15 +4214,24 @@ async function handleRequest(request, env) {
     if (authorization.response) return authorization.response;
     try {
       const result = await db.prepare(`
-        SELECT id, title, description, starts_at, ends_at, status, created_at, updated_at
+        SELECT contests.id, contests.title, contests.description, contests.starts_at,
+               contests.ends_at, contests.status, contests.finish_type,
+               contests.participant_limit, contests.winner_count, contests.completed_at,
+               contests.created_at, contests.updated_at,
+               (SELECT COUNT(*) FROM contest_participants
+                WHERE contest_id = contests.id) AS participant_count
         FROM contests ORDER BY created_at DESC
       `).all();
       const contests = await Promise.all(result.results.map(async contest => {
-        const channels = await readContestChannels(db, contest.id);
+        const [channels, winners] = await Promise.all([
+          readContestChannels(db, contest.id),
+          readContestWinners(db, contest.id),
+        ]);
         return {
           ...contest,
           required_channels: channels.requiredChannels,
           optional_channels: channels.optionalChannels,
+          winners,
         };
       }));
       return json({ contests });
@@ -3598,8 +4255,9 @@ async function handleRequest(request, env) {
       const statements = [
         db.prepare(`
           INSERT INTO contests
-            (id, title, description, starts_at, ends_at, status, created_by)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
+            (id, title, description, starts_at, ends_at, status, created_by,
+             finish_type, participant_limit, winner_count)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).bind(
           id,
           input.title,
@@ -3608,6 +4266,9 @@ async function handleRequest(request, env) {
           input.endsAt,
           input.status,
           authorization.access.user.id,
+          input.finishType,
+          input.participantLimit,
+          input.winnerCount,
         ),
         ...input.requiredChannels.map(channel => db.prepare(`
           INSERT INTO contest_channels (contest_id, chat_username, subscription_type)
@@ -3619,10 +4280,29 @@ async function handleRequest(request, env) {
         `).bind(id, channel)),
       ];
       await db.batch(statements);
-      return json({ id }, 201);
+      const completion = input.status === "active"
+        ? await finishContest(db, id)
+        : null;
+      return json({ id, completed: Boolean(completion), winners: completion?.winners || [] }, 201);
     } catch (error) {
       console.error("Admin contest creation failed", error);
       return json({ error: "Konkursni yaratib bo'lmadi" }, 500);
+    }
+  }
+
+  const manualContestFinishMatch = path.match(
+    /^\/api\/admin\/me\/contests\/([0-9a-f-]{36})\/finish$/i,
+  );
+  if (manualContestFinishMatch && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "contests.manage");
+    if (authorization.response) return authorization.response;
+    try {
+      const result = await finishContest(db, manualContestFinishMatch[1], true);
+      if (!result) return json({ error: "Faol konkurs topilmadi yoki allaqachon yakunlangan" }, 409);
+      return json(result);
+    } catch (error) {
+      console.error("Admin could not finish contest", error);
+      return json({ error: "Konkursni yakunlab bo'lmadi" }, 500);
     }
   }
 
@@ -3637,10 +4317,18 @@ async function handleRequest(request, env) {
       return json({ error: error.message }, error.status || 400);
     }
     try {
+      const current = await db.prepare(
+        "SELECT status FROM contests WHERE id = ?",
+      ).bind(adminContestMatch[1]).first();
+      if (!current) return json({ error: "Konkurs topilmadi" }, 404);
+      if (current.status === "completed") {
+        return json({ error: "Yakunlangan konkursni tahrirlab bo'lmaydi" }, 409);
+      }
       const statements = [
         db.prepare(`
           UPDATE contests
-          SET title=?, description=?, starts_at=?, ends_at=?, status=?, updated_at=?
+          SET title=?, description=?, starts_at=?, ends_at=?, status=?,
+              finish_type=?, participant_limit=?, winner_count=?, updated_at=?
           WHERE id=?
         `).bind(
           input.title,
@@ -3648,6 +4336,9 @@ async function handleRequest(request, env) {
           input.startsAt,
           input.endsAt,
           input.status,
+          input.finishType,
+          input.participantLimit,
+          input.winnerCount,
           new Date().toISOString(),
           adminContestMatch[1],
         ),
@@ -3664,7 +4355,14 @@ async function handleRequest(request, env) {
       ];
       const result = await db.batch(statements);
       if (result[0].meta.changes !== 1) return json({ error: "Konkurs topilmadi" }, 404);
-      return json({ ok: true });
+      const completion = input.status === "active"
+        ? await finishContest(db, adminContestMatch[1])
+        : null;
+      return json({
+        ok: true,
+        completed: Boolean(completion),
+        winners: completion?.winners || [],
+      });
     } catch (error) {
       console.error("Admin contest update failed", error);
       return json({ error: "Konkursni yangilab bo'lmadi" }, 500);
@@ -3908,9 +4606,13 @@ async function handleRequest(request, env) {
     if (authorization.response) return authorization.response;
     try {
       const result = await db.prepare(`
-        SELECT id, code, reward_type, reward_value, gift_description,
-               status, created_at, updated_at
-        FROM promo_codes ORDER BY created_at DESC
+        SELECT promo_codes.id, promo_codes.code, promo_codes.reward_type,
+               promo_codes.reward_value, promo_codes.gift_description,
+               promo_codes.max_uses, promo_codes.expires_at, promo_codes.status,
+               promo_codes.created_at, promo_codes.updated_at,
+               (SELECT COUNT(*) FROM promo_redemptions
+                WHERE promo_code_id = promo_codes.id) AS used_count
+        FROM promo_codes ORDER BY promo_codes.created_at DESC
       `).all();
       return json({ promocodes: result.results });
     } catch (error) {
@@ -3932,8 +4634,9 @@ async function handleRequest(request, env) {
     try {
       await db.prepare(`
         INSERT INTO promo_codes
-          (id, code, reward_type, reward_value, gift_description, status, created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+          (id, code, reward_type, reward_value, gift_description, status,
+           created_by, max_uses, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
         id,
         input.code,
@@ -3942,6 +4645,8 @@ async function handleRequest(request, env) {
         input.giftDescription,
         input.status,
         authorization.access.user.id,
+        input.maxUses,
+        input.expiresAt,
       ).run();
       return json({ id }, 201);
     } catch (error) {
@@ -3966,7 +4671,7 @@ async function handleRequest(request, env) {
     try {
       const result = await db.prepare(`
         UPDATE promo_codes SET code=?, reward_type=?, reward_value=?,
-          gift_description=?, status=?, updated_at=?
+          gift_description=?, status=?, max_uses=?, expires_at=?, updated_at=?
         WHERE id=?
       `).bind(
         input.code,
@@ -3974,6 +4679,8 @@ async function handleRequest(request, env) {
         input.rewardValue,
         input.giftDescription,
         input.status,
+        input.maxUses,
+        input.expiresAt,
         new Date().toISOString(),
         adminPromoMatch[1],
       ).run();
@@ -4525,6 +5232,35 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/payments/validate" && request.method === "POST") {
+    try {
+      requireApiSecret(request, env);
+      const body = await request.json();
+      const userId = Number(body.telegram_id);
+      const stars = Number(body.stars);
+      if (!Number.isSafeInteger(userId) || !Number.isSafeInteger(stars) ||
+          body.currency !== "XTR" ||
+          typeof body.payload !== "string" ||
+          !body.payload.startsWith("upcoin-topup:")) {
+        return json({ valid: false }, 400);
+      }
+      const payment = await db.prepare(`
+        SELECT telegram_id, stars, status
+        FROM payments WHERE invoice_payload = ?
+      `).bind(body.payload).first();
+      return json({
+        valid: Boolean(
+          payment &&
+          Number(payment.telegram_id) === userId &&
+          Number(payment.stars) === stars &&
+          payment.status === "pending"
+        ),
+      });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+    }
+  }
+
   if (path === "/api/payments/complete" && request.method === "POST") {
     try {
       requireApiSecret(request, env);
@@ -4559,6 +5295,50 @@ async function handleRequest(request, env) {
       return json({ ok: true });
     } catch (error) {
       return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 400);
+    }
+  }
+
+  const botUpcoinDecisionMatch = path.match(
+    /^\/api\/bot\/upcoin-requests\/([0-9a-f-]{36})\/decision$/i,
+  );
+  if (botUpcoinDecisionMatch && request.method === "POST") {
+    try {
+      requireApiSecret(request, env);
+      const body = await request.json();
+      const adminId = Number(body.telegram_id);
+      const decision = body.decision;
+      if (!Number.isSafeInteger(adminId) || !["approve", "reject"].includes(decision)) {
+        return json({ error: "Administrator qarori noto'g'ri" }, 400);
+      }
+      const administrator = await db.prepare(
+        "SELECT role FROM administrators WHERE telegram_id = ?",
+      ).bind(adminId).first();
+      if (!administrator) return json({ error: "Administrator huquqi yo'q" }, 403);
+      const permissions = await getRolePermissions(db, administrator.role);
+      if (!requirePermission({ administrator, permissions }, "payments.refund")) {
+        return json({ error: "Bu amal uchun ruxsat yo'q" }, 403);
+      }
+      const result = await decideUpcoinRequest(
+        db,
+        botUpcoinDecisionMatch[1],
+        decision,
+        adminId,
+      );
+      if (!result) return json({ error: "Kutilayotgan to'lov so'rovi topilmadi" }, 409);
+      await notifyRealtimeUser(env, result.telegram_id);
+      try {
+        await telegramApi(env, "sendMessage", {
+          chat_id: result.telegram_id,
+          text: decision === "approve"
+            ? `To‘lovingiz tasdiqlandi. Balansingizga ${result.upcoins} UPcoin qo‘shildi.`
+            : "UPcoin to‘lov so‘rovingiz rad etildi. Qo‘shimcha ma’lumot uchun administratorga murojaat qiling.",
+        });
+      } catch (error) {
+        console.error(`Could not notify user ${result.telegram_id} about top-up decision`, error);
+      }
+      return json({ ok: true, upcoins: result.upcoins });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 500);
     }
   }
 
@@ -4628,6 +5408,31 @@ export default {
   async scheduled(_event, env) {
     const db = env.DB;
     const now = new Date();
+    const dueContests = await db.prepare(`
+      SELECT contests.id
+      FROM contests
+      WHERE contests.status = 'active'
+        AND (
+          (contests.finish_type = 'time'
+            AND contests.ends_at IS NOT NULL
+            AND contests.ends_at <= ?)
+          OR
+          (contests.finish_type = 'participants'
+            AND contests.participant_limit IS NOT NULL
+            AND (SELECT COUNT(*) FROM contest_participants
+                 WHERE contest_id = contests.id) >= contests.participant_limit)
+        )
+      ORDER BY contests.ends_at, contests.id
+      LIMIT 100
+    `).bind(now.toISOString()).all();
+    for (const contest of dueContests.results) {
+      try {
+        await finishContest(db, contest.id);
+      } catch (error) {
+        console.error(`Scheduled contest completion failed for ${contest.id}`, error);
+      }
+    }
+
     const queuedAnnouncements = await db.prepare(`
       SELECT recipients.announcement_id, recipients.telegram_id,
              recipients.attempts, announcements.body

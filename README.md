@@ -101,7 +101,11 @@ Admin Panelda `dashboard.view` dashboard metrikalari va 30 kunlik user diagramma
 
 Profil sahifasida promokod ishlatish, boshqa faol foydalanuvchiga UPcoin yuborish va Xavfli Zona amallari mavjud. Telegram ID almashtirish yangi akkaunt botda `/start` bosib, profil yaratganidan keyin bir martalik tasdiqlash kodi bilan bajariladi. Akkaunt o'chirilganda shaxsiy profil ma'lumotlari tozalanadi, moliyaviy va buyurtma tarixi saqlanadi.
 
+Mini App headeridagi username va balans/`+` tugmasi UPcoin xarid sahifasini ochadi. Stars orqali to'lov Telegram invoice bilan ishlaydi; UZS va USD so'rovlari admin tasdig'idan keyin balansga yoziladi. Bir foydalanuvchida bir vaqtda faqat bitta kutilayotgan karta-to'lov so'rovi bo'lishi mumkin. UZS boshlang'ich tarifi 1 UPcoin uchun 100 UZS; Stars va USD xaridi admin tegishli tarifni noldan yuqori qiymatga o'rnatmaguncha o'chirilgan. USD tariflari sentda kiritiladi. Admin panelidagi **Admin kartalari**, **UPcoin narxi** va **To'lovlar** bo'limlari kartalar, tariflar va karta so'rovlarini boshqaradi; admin botiga ham tasdiqlash/rad etish tugmalari yuboriladi. Bosh sahifa va Profil sahifasining pastida `© 2026 FollowBuyurtma. UPDATE Inc.` footer'i ko'rsatiladi. Buyurtmalar sahifasida o'z faol buyurtmalari va obuna bo'lish mumkin bo'lgan buyurtmalar alohida ko'rinishlarda beriladi.
+
 Foydalanuvchilar bo'limi nickname, username, ichki ID, Telegram ID, role, status va balansni jadvalda ko'rsatadi. Tadbirga JPG/PNG/WebP rasmni qurilmadan tanlash, sudrab tashlash yoki fokuslangan uploaderga Ctrl+V bilan joylash mumkin; rasm 256 KB gacha siqiladi. Yangi user til tanlagach, bot majburiy kanallarni va obunani tekshiruvchi inline tugmani ko'rsatadi.
+
+Konkursda belgilangan barcha kanal va guruhlarga obuna bo'lish shart; Worker Telegram orqali a'zolikni tekshiradi. Admin g'oliblar sonini tanlaydi, g'oliblar qatnashchilar orasidan tasodifiy aniqlanadi. Konkurs belgilangan sana-vaqtda (daqiqalik cron tekshiradi), qatnashchilar soni limitga yetganda yoki admin qo'lda tugatganda yakunlanadi; g'oliblar Mini App'da ko'rsatiladi. Promokod uchun jami foydalanish limiti (bo'sh qoldirilsa cheksiz) va amal qilish muddati belgilanadi; muddati o'tgan yoki limiti tugagan kodni ishlatib bo'lmaydi.
 
 **Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `dashboard.view`, `users.manage`, `coins.manage`, `announcements.manage`, `orders.manage`, `payments.refund`, `events.manage`, `contests.manage`, `promocodes.manage`, `games.manage`, `subscriptions.manage`, `roles.manage`.
 
@@ -111,7 +115,7 @@ D1 sxemasini yangilash migratsiyalar orqali bajariladi:
 npx wrangler d1 migrations apply follow-buyurtma-db --remote
 ```
 
-Buyurtmani kengaytirish, chiqib ketish jarimasi, Telegram username ro'yxati va e'lonlar navbatini yoqish uchun `0012`–`0014` migratsiyalari ham remote D1'ga qo'llanadi.
+Buyurtmani kengaytirish, chiqib ketish jarimasi, Telegram username ro'yxati, e'lonlar navbati, UPcoin top-up, konkurs g'oliblari va promokod limit/muddatini yoqish uchun `0012`–`0017` migratsiyalari ham remote D1'ga qo'llanadi.
 
 ## Testlar
 
