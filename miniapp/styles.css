@@ -252,7 +252,7 @@ th { color: var(--muted); font-weight: 700; }
   bottom: 0;
   left: 50%;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   width: min(100%, 760px);
   padding: 7px 5px calc(7px + env(safe-area-inset-bottom));
   transform: translateX(-50%);
