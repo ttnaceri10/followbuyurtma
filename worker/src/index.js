@@ -171,6 +171,7 @@ const ROLE_PERMISSIONS = [
   "events.manage",
   "promocodes.manage",
   "games.manage",
+  "announcements.manage",
 ];
 const CONTEST_STATUSES = ["draft", "active", "completed", "cancelled"];
 const PROMO_REWARD_TYPES = ["upcoins", "discount_percent", "gift"];
@@ -440,7 +441,11 @@ async function isTelegramMember(chatUsername, telegramId, botToken) {
   const response = await fetch(endpoint);
   const result = await response.json();
   if (!response.ok || !result.ok) {
-    throw new Error(result.description || "Telegram obunani tekshira olmadi");
+    const description = result.description || "Telegram obunani tekshira olmadi";
+    if (/user not found/i.test(description)) return false;
+    const error = new Error(description);
+    error.telegramErrorCode = result.error_code || response.status;
+    throw error;
   }
   const member = result.result;
   return ["member", "administrator", "creator"].includes(member.status) ||
@@ -460,7 +465,10 @@ async function telegramApi(env, method, payload) {
   });
   const result = await response.json();
   if (!response.ok || !result.ok) {
-    throw new Error(result.description || `Telegram ${method} so'rovi bajarilmadi`);
+    const error = new Error(result.description || `Telegram ${method} so'rovi bajarilmadi`);
+    error.telegramErrorCode = result.error_code || response.status;
+    error.retryAfter = result.parameters?.retry_after;
+    throw error;
   }
   return result.result;
 }
@@ -593,9 +601,14 @@ async function verifyOrderSubscription(db, env, orderId, user) {
     }
   } catch (error) {
     if (error.status) throw error;
-    console.error("Order channel membership check failed", error);
+    console.error("Order channel membership check failed", {
+      orderId: order.id,
+      channel: order.channel_username,
+      telegramErrorCode: error.telegramErrorCode || null,
+      telegramDescription: error.message,
+    });
     throw authError(
-      "Kanal obunasini tekshirib bo'lmadi. Botning kanal adminligini tekshiring",
+      "Tekshiruv xatosi: bot buyurtma kanalida admin emas yoki kanal username noto'g'ri. Botni admin qilib qayta urinib ko'ring.",
       502,
     );
   }
@@ -2499,8 +2512,14 @@ async function handleRequest(request, env) {
       return json(result);
     } catch (error) {
       if (error.status) return json({ error: error.message }, error.status);
-      console.error("Mini App order verification failed", error);
-      return json({ error: "Obunani tekshirib bo'lmadi" }, 500);
+      console.error("Mini App order verification failed", {
+        orderId: Number(miniAppVerifyOrderMatch[1]),
+        telegramErrorCode: error.telegramErrorCode || null,
+        telegramDescription: error.message,
+      });
+      return json({
+        error: "Tekshiruv xatosi: bot buyurtma kanalida admin emas yoki kanal username noto'g'ri. Botni admin qilib qayta urinib ko'ring.",
+      }, 502);
     }
   }
 
@@ -3264,6 +3283,184 @@ async function handleRequest(request, env) {
     } catch (error) {
       console.error("Admin UPcoin transfer failed", error);
       return json({ error: "UPcoin yuborilmadi" }, 500);
+    }
+  }
+
+  const adminCoinsDeductMatch = path.match(
+    /^\/api\/admin\/me\/users\/(\d+)\/upcoins\/deduct$/,
+  );
+  if (adminCoinsDeductMatch && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    let body;
+    try { body = await request.json(); } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const amount = Number(body?.amount);
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1_000_000_000) {
+      return json({ error: "UPcoin miqdori 1 va 1 milliard oralig'idagi butun son bo'lishi kerak" }, 400);
+    }
+    const telegramId = Number(adminCoinsDeductMatch[1]);
+    const reference = `admin_deduct:${crypto.randomUUID()}`;
+    const now = new Date().toISOString();
+    try {
+      const user = await db.prepare(
+        "SELECT status FROM users WHERE telegram_id = ?",
+      ).bind(telegramId).first();
+      if (!user) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      if (user.status !== "active") {
+        return json({ error: "Faol bo'lmagan akkaunt balansidan yechib bo'lmaydi" }, 409);
+      }
+      const results = await db.batch([
+        db.prepare(`
+          UPDATE wallets SET balance = balance - ?, updated_at = ?
+          WHERE telegram_id = ? AND balance >= ?
+        `).bind(amount, now, telegramId, amount),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT ?, ?, 'admin_deduct', ? WHERE changes() = 1
+        `).bind(telegramId, -amount, reference),
+      ]);
+      if (results[0].meta.changes !== 1) {
+        const wallet = await db.prepare(
+          "SELECT balance FROM wallets WHERE telegram_id = ?",
+        ).bind(telegramId).first();
+        return json({
+          error: wallet ? "Foydalanuvchi balansida buncha UPcoin yo'q" : "Foydalanuvchi balansi topilmadi",
+        }, wallet ? 409 : 404);
+      }
+      if (results[1].meta.changes !== 1) {
+        throw new Error("Admin UPcoin deduction transaction was not recorded");
+      }
+      await notifyRealtimeUser(env, telegramId);
+      return json({ ok: true, amount });
+    } catch (error) {
+      console.error("Admin UPcoin deduction failed", error);
+      return json({ error: "UPcoin yechilmadi. Balans va foydalanuvchi holatini tekshiring." }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/announcements/roles" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(
+      request,
+      env,
+      db,
+      "announcements.manage",
+    );
+    if (authorization.response) return authorization.response;
+    try {
+      const roles = await db.prepare(`
+        SELECT name FROM roles
+        UNION
+        SELECT role AS name FROM administrators
+        UNION
+        SELECT 'user' AS name
+        ORDER BY name
+      `).all();
+      return json({ roles: roles.results.map(row => row.name) });
+    } catch (error) {
+      console.error("Announcement target roles lookup failed", error);
+      return json({ error: "E'lon uchun role ro'yxati yuklanmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/announcements" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(
+      request,
+      env,
+      db,
+      "announcements.manage",
+    );
+    if (authorization.response) return authorization.response;
+    let body;
+    try { body = await request.json(); } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const text = typeof body?.text === "string" ? body.text.trim() : "";
+    const targetType = body?.target_type;
+    const targetValue = typeof body?.target_value === "string"
+      ? body.target_value.trim()
+      : "";
+    if (!text || text.length > 4096) {
+      return json({ error: "E'lon matni 1–4096 belgi bo'lishi kerak" }, 400);
+    }
+    if (!["all", "telegram_id", "role"].includes(targetType)) {
+      return json({ error: "E'lon qabul qiluvchisi noto'g'ri" }, 400);
+    }
+    if (targetType === "telegram_id" && !/^\d{1,20}$/.test(targetValue)) {
+      return json({ error: "Telegram ID musbat butun son bo'lishi kerak" }, 400);
+    }
+    if (targetType === "role" && !/^[a-z][a-z0-9_]{0,31}$/.test(targetValue)) {
+      return json({ error: "Role nomi noto'g'ri" }, 400);
+    }
+    const id = crypto.randomUUID();
+    try {
+      if (targetType === "telegram_id") {
+        const recipient = await db.prepare(`
+          SELECT telegram_id FROM users
+          WHERE telegram_id = ? AND status = 'active'
+        `).bind(Number(targetValue)).first();
+        if (!recipient) return json({ error: "Faol Telegram ID profil topilmadi" }, 404);
+      }
+      if (targetType === "role") {
+        const role = await db.prepare(`
+          SELECT 1 FROM roles WHERE name = ?
+          UNION SELECT 1 FROM administrators WHERE role = ?
+          UNION SELECT 1 WHERE ? = 'user'
+          LIMIT 1
+        `).bind(targetValue, targetValue, targetValue).first();
+        if (!role) return json({ error: "Tanlangan role topilmadi" }, 404);
+      }
+      const recipientFilter = `
+        WHERE users.status = 'active'
+          AND (
+            ? = 'all'
+            OR (? = 'telegram_id' AND users.telegram_id = ?)
+            OR (
+              ? = 'role'
+              AND CASE
+                WHEN administrators.telegram_id IS NULL THEN 'user'
+                ELSE administrators.role
+              END = ?
+            )
+          )
+      `;
+      await db.batch([
+        db.prepare(`
+          INSERT INTO announcements
+            (id, created_by, body, target_type, target_value, status)
+          VALUES (?, ?, ?, ?, ?, 'queued')
+        `).bind(id, authorization.access.user.id, text, targetType, targetValue || null),
+        db.prepare(`
+          INSERT INTO announcement_recipients (announcement_id, telegram_id)
+          SELECT ?, users.telegram_id FROM users
+          LEFT JOIN administrators ON administrators.telegram_id = users.telegram_id
+          ${recipientFilter}
+        `).bind(
+          id,
+          targetType,
+          targetType,
+          Number(targetValue) || 0,
+          targetType,
+          targetValue,
+        ),
+        db.prepare(`
+          UPDATE announcements
+          SET status = CASE WHEN EXISTS (
+            SELECT 1 FROM announcement_recipients
+            WHERE announcement_id = ?
+          ) THEN 'queued' ELSE 'completed' END
+          WHERE id = ?
+        `).bind(id, id),
+      ]);
+      const totals = await db.prepare(`
+        SELECT COUNT(*) AS total FROM announcement_recipients
+        WHERE announcement_id = ?
+      `).bind(id).first();
+      return json({ ok: true, id, recipient_count: totals.total }, 201);
+    } catch (error) {
+      console.error("Announcement enqueue failed", error);
+      return json({ error: "E'lon navbatga qo'shilmadi" }, 500);
     }
   }
 
@@ -4034,8 +4231,14 @@ async function handleRequest(request, env) {
       return json(await verifyOrderSubscription(db, env, order.id, user));
     } catch (error) {
       if (error.status) return json({ error: error.message }, error.status);
-      console.error("Bot order creation failed", error);
-      return json({ error: "Obunani tekshirib bo'lmadi" }, 500);
+      console.error("Bot order subscription verification failed", {
+        orderId: order.id,
+        telegramErrorCode: error.telegramErrorCode || null,
+        telegramDescription: error.message,
+      });
+      return json({
+        error: "Tekshiruv xatosi: bot buyurtma kanalida admin emas yoki kanal username noto'g'ri. Botni admin qilib qayta urinib ko'ring.",
+      }, 502);
     }
   }
 
@@ -4425,6 +4628,63 @@ export default {
   async scheduled(_event, env) {
     const db = env.DB;
     const now = new Date();
+    const queuedAnnouncements = await db.prepare(`
+      SELECT recipients.announcement_id, recipients.telegram_id,
+             recipients.attempts, announcements.body
+      FROM announcement_recipients AS recipients
+      JOIN announcements ON announcements.id = recipients.announcement_id
+      WHERE recipients.status = 'pending'
+        AND (recipients.next_attempt_at IS NULL OR recipients.next_attempt_at <= ?)
+      ORDER BY announcements.created_at, recipients.telegram_id
+      LIMIT 20
+    `).bind(now.toISOString()).all();
+    for (const recipient of queuedAnnouncements.results) {
+      try {
+        await telegramApi(env, "sendMessage", {
+          chat_id: recipient.telegram_id,
+          text: recipient.body,
+        });
+        await db.prepare(`
+          UPDATE announcement_recipients
+          SET status = 'sent', attempts = attempts + 1, sent_at = ?,
+              last_error = NULL, next_attempt_at = NULL
+          WHERE announcement_id = ? AND telegram_id = ? AND status = 'pending'
+        `).bind(now.toISOString(), recipient.announcement_id, recipient.telegram_id).run();
+      } catch (error) {
+        const attempts = Number(recipient.attempts) + 1;
+        const retryable = !Number.isInteger(error.telegramErrorCode) ||
+          error.telegramErrorCode === 429 || error.telegramErrorCode >= 500;
+        const retry = retryable && attempts < 5;
+        const retryDelay = Math.max(60, Number(error.retryAfter) || attempts * 60);
+        await db.prepare(`
+          UPDATE announcement_recipients
+          SET status = ?, attempts = ?, last_error = ?, next_attempt_at = ?
+          WHERE announcement_id = ? AND telegram_id = ? AND status = 'pending'
+        `).bind(
+          retry ? "pending" : "failed",
+          attempts,
+          String(error.message || "Telegram xatosi").slice(0, 300),
+          retry ? new Date(now.getTime() + retryDelay * 1000).toISOString() : null,
+          recipient.announcement_id,
+          recipient.telegram_id,
+        ).run();
+        console.warn("Announcement delivery failed", {
+          announcementId: recipient.announcement_id,
+          telegramId: recipient.telegram_id,
+          telegramErrorCode: error.telegramErrorCode || null,
+          retry,
+        });
+      }
+      await db.prepare(`
+        UPDATE announcements
+        SET status = CASE WHEN EXISTS (
+          SELECT 1 FROM announcement_recipients
+          WHERE announcement_id = ? AND status = 'pending'
+        ) THEN 'sending' ELSE 'completed' END
+        WHERE id = ?
+      `).bind(recipient.announcement_id, recipient.announcement_id).run();
+    }
+
     const subscribers = await db.prepare(`
       SELECT os.order_id, os.telegram_id, os.telegram_name, os.reward_upcoins,
              os.left_at, os.rejoined_at, os.penalty_due_at, os.penalty_applied,

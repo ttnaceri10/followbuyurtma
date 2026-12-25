@@ -26,7 +26,6 @@ const tabTitles = {
   create: "Buyurtma berish",
   history: "Buyurtmalar tarixi",
   profile: "Profil",
-  games: "O‘yinlar",
   admin: "Admin Panel",
 };
 const languageNames = { uz: "O‘zbekcha", rus: "Русский", eng: "English" };
@@ -63,6 +62,7 @@ let adminUserQuery = "";
 let adminUserOffset = 0;
 let adminPromoCodes = [];
 let adminGames = [];
+let adminAnnouncementRoles = [];
 let adminSubscriptions = null;
 let adminRoles = null;
 let adminOrders = [];
@@ -158,6 +158,10 @@ function renderHome() {
     ${renderEventCards()}
     <h2 class="section-title">Konkurslar</h2>
     ${renderContestCards()}
+    <section class="home-games">
+      <h2 class="section-title">O‘yin va testlar</h2>
+      ${renderGames()}
+    </section>
     <section class="quick-card">
       <h2 class="section-title">Tezkor amallar</h2>
       <p class="form-hint">Jami ${allOrders.length} ta buyurtma · ${completed} tasi yakunlangan</p>
@@ -564,6 +568,7 @@ function adminSectionNav(active) {
   const canManageEvents = can("events.manage");
   const canManagePromocodes = can("promocodes.manage");
   const canManageGames = can("games.manage");
+  const canManageAnnouncements = can("announcements.manage");
   const canManageRoles = profile?.admin_role === "super_admin" || permissions.includes("roles.manage");
   const canManageSubscriptions = profile?.admin_role === "super_admin" || permissions.includes("subscriptions.manage");
   const canManageOrders = can("orders.manage");
@@ -585,6 +590,7 @@ function adminSectionNav(active) {
       ${item("contests", "♢", "Konkurslar", canManageContests)}
       ${item("promocodes", "⌁", "Promokodlar", canManagePromocodes)}
       ${item("games", "✓", "O‘yinlar", canManageGames)}
+      ${item("announcements", "↗", "E’lon", canManageAnnouncements)}
       ${item("subscriptions", "◎", "Obunalar", canManageSubscriptions)}
       ${item("roles", "⚙", "Rollar", canManageRoles)}
     </nav>
@@ -1016,6 +1022,46 @@ function renderAdminCoins() {
         <button class="primary-button" type="submit">UPcoin yuborish</button>
         <div class="form-message" aria-live="polite"></div>
       </form>
+      <form class="admin-coins-deduct-form form-card">
+        <h3>UPcoin ayirish</h3>
+        <label class="field"><span>Foydalanuvchining Telegram ID raqami</span><input name="telegram_id" type="number" min="1" step="1" required></label>
+        <label class="field"><span>UPcoin miqdori</span><input name="amount" type="number" min="1" max="1000000000" step="1" required></label>
+        <button class="secondary-button danger-button" type="submit">UPcoin ayirish</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+    </section>
+  `;
+}
+
+function renderAdminAnnouncements() {
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("announcements")}
+      ${adminPageHeader("E’lon yuborish", "E’lon navbatga qo‘yiladi va bot orqali foydalanuvchilarga yuboriladi.")}
+      <form class="admin-announcement-form form-card">
+        <label class="field"><span>E’lon matni (4096 belgigacha)</span>
+          <textarea name="text" rows="6" maxlength="4096" required></textarea>
+        </label>
+        <label class="field"><span>Qabul qiluvchilar</span>
+          <select name="target_type">
+            <option value="all">Barcha faol userlarga</option>
+            <option value="telegram_id">Tanlangan Telegram ID’ga</option>
+            <option value="role">Tanlangan role dagilarga</option>
+          </select>
+        </label>
+        <label class="field announcement-target-id" hidden>
+          <span>Telegram ID</span><input name="telegram_id" type="number" min="1" step="1">
+        </label>
+        <label class="field announcement-target-role" hidden>
+          <span>Role</span>
+          <select name="role">${adminAnnouncementRoles.map(role =>
+            `<option value="${escapeHtml(role)}">${escapeHtml(role)}</option>`
+          ).join("")}</select>
+        </label>
+        <button class="primary-button" type="submit">E’lonni navbatga qo‘yish</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
     </section>
   `;
 }
@@ -1189,6 +1235,7 @@ function renderAdminRoles() {
     ["events.manage", "Tadbirlarni boshqarish"],
     ["promocodes.manage", "Promokodlarni boshqarish"],
     ["games.manage", "Test va o‘yinlarni boshqarish"],
+    ["announcements.manage", "E’lon yuborish"],
     ["subscriptions.manage", "Umumiy obunalarni boshqarish"],
     ...(isSuperAdmin ? [["roles.manage", "Role yaratish va boshqarish"]] : []),
   ];
@@ -1269,6 +1316,7 @@ function renderAdminPanel() {
   if (adminSection === "events") return renderAdminEvents();
   if (adminSection === "promocodes") return renderAdminPromocodes();
   if (adminSection === "games") return renderAdminGames();
+  if (adminSection === "announcements") return renderAdminAnnouncements();
   if (adminSection === "subscriptions") return renderAdminSubscriptions();
   if (adminSection === "roles") return renderAdminRoles();
   if (!adminData) return `<section class="admin-page"><div class="empty">Admin ma’lumotlari yuklanmoqda...</div></section>`;
@@ -1326,6 +1374,11 @@ function renderAdminPanel() {
             <span>◈</span><strong>To‘lovlar</strong><small>Stars xaridlari va refundlar</small>
           </button>
         ` : ""}
+        ${can("announcements.manage") ? `
+          <button class="admin-shortcut" type="button" data-admin-section="announcements">
+            <span>↗</span><strong>E’lon</strong><small>Userlarga xabar yuborish</small>
+          </button>
+        ` : ""}
       </section>
     </section>
   `;
@@ -1360,7 +1413,6 @@ function render() {
   }
   if (activeTab === "create") page.innerHTML = `${subscriptionPrompt}${renderCreateOrder()}`;
   if (activeTab === "profile") page.innerHTML = `${subscriptionPrompt}${renderProfile()}`;
-  if (activeTab === "games") page.innerHTML = `${subscriptionPrompt}${renderGames()}`;
   if (activeTab === "admin") page.innerHTML = renderAdminPanel();
 
   if (notice) {
@@ -1374,6 +1426,7 @@ function render() {
   bindAdminForms();
   bindAdminUserForms();
   bindAdminCoinsForms();
+  bindAnnouncementForms();
   bindEventForms();
   bindPromoForms();
   bindProfileForms();
@@ -1448,6 +1501,7 @@ async function openAdminPanel() {
     ["contests", "contests.manage"],
     ["promocodes", "promocodes.manage"],
     ["games", "games.manage"],
+    ["announcements", "announcements.manage"],
     ["subscriptions", "subscriptions.manage"],
     ["roles", "roles.manage"],
   ];
@@ -1491,6 +1545,8 @@ async function openAdminSection(section) {
       adminPromoCodes = (await api("/api/admin/me/promocodes")).promocodes;
     } else if (section === "games") {
       adminGames = (await api("/api/admin/me/games")).games;
+    } else if (section === "announcements") {
+      adminAnnouncementRoles = (await api("/api/admin/me/announcements/roles")).roles;
     } else if (section === "subscriptions") {
       adminSubscriptions = (await api("/api/admin/me/subscriptions")).channels;
     } else if (section === "roles") {
@@ -1809,6 +1865,70 @@ function bindAdminCoinsForms() {
       form.querySelector(".form-message"),
       form.querySelector('button[type="submit"]'),
     );
+  });
+  page.querySelector(".admin-coins-deduct-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const telegramId = Number(form.elements.telegram_id.value);
+      const amount = Number(form.elements.amount.value);
+      await api(`/api/admin/me/users/${telegramId}/upcoins/deduct`, {
+        method: "POST",
+        body: JSON.stringify({ amount }),
+      });
+      notice = `${amount} UPcoin foydalanuvchi balansidan ayrildi.`;
+      await openAdminSection("coins");
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+}
+
+function bindAnnouncementForms() {
+  const form = page.querySelector(".admin-announcement-form");
+  if (!form) return;
+  const targetType = form.elements.target_type;
+  const idField = form.querySelector(".announcement-target-id");
+  const roleField = form.querySelector(".announcement-target-role");
+  const syncTarget = () => {
+    idField.hidden = targetType.value !== "telegram_id";
+    roleField.hidden = targetType.value !== "role";
+    form.elements.telegram_id.required = targetType.value === "telegram_id";
+    form.elements.role.required = targetType.value === "role";
+  };
+  targetType.addEventListener("change", syncTarget);
+  syncTarget();
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    button.disabled = true;
+    message.textContent = "";
+    const body = {
+      text: form.elements.text.value,
+      target_type: targetType.value,
+      target_value: targetType.value === "telegram_id"
+        ? form.elements.telegram_id.value
+        : targetType.value === "role" ? form.elements.role.value : "",
+    };
+    try {
+      const result = await api("/api/admin/me/announcements", {
+        method: "POST",
+        body: JSON.stringify(body),
+      });
+      notice = `E’lon ${result.recipient_count} ta faol foydalanuvchiga navbatga qo‘yildi.`;
+      await openAdminSection("announcements");
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
   });
 }
 

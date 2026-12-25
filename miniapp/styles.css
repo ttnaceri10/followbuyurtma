@@ -106,6 +106,7 @@ th { color: var(--muted); font-weight: 700; }
 .form-card, .profile-card, .quick-card { padding: 16px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; }
 .form-card { display: grid; gap: 14px; }
 .field { display: grid; gap: 7px; color: var(--muted); font-size: 13px; }
+.field[hidden] { display: none; }
 .field input, .field textarea, .field select {
   width: 100%; min-height: 44px; border: 1px solid var(--line); border-radius: 12px;
   background: #0e111b; color: var(--text); padding: 10px 12px; outline: none;
