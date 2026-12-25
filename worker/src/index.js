@@ -2922,6 +2922,37 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/language" && request.method === "PUT") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    if (!["uz", "rus", "eng"].includes(body?.language)) {
+      return json({ error: "Noto'g'ri til kodi" }, 400);
+    }
+    try {
+      const result = await db.prepare(`
+        UPDATE users SET language=?
+        WHERE telegram_id=? AND status='active'
+      `).bind(body.language, user.id).run();
+      if (result.meta.changes !== 1) {
+        return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      }
+      return json({ ok: true, language: body.language });
+    } catch (error) {
+      console.error("Mini App language preference could not be saved", error);
+      return json({ error: "Til sozlamasini saqlab bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/me/profile" && request.method === "GET") {
     let user;
     try {

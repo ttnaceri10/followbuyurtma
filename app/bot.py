@@ -573,10 +573,16 @@ def build_bot(settings: Settings, repository: Repository):
             received=stats.get("received_upcoins", 0),
         ))
 
-    async def continue_start(message: Message, lang: str) -> None:
+    async def continue_start(
+        message: Message,
+        lang: str,
+        notify_language: bool = False,
+    ) -> None:
         user = message.from_user
         if user and not await has_access(message, user.id, lang):
             return
+        if notify_language:
+            await message.answer(localized(lang, "language_changed"))
         await send_welcome(message, lang)
 
     @router.message(CommandStart())

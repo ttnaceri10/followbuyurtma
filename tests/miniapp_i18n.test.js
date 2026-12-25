@@ -1,0 +1,26 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { translateText } from "../miniapp/i18n.js";
+
+test("Mini App translations follow the shared Uzbek, Russian, and English preference", () => {
+  assert.equal(translateText("Buyurtmalar", "uz"), "Buyurtmalar");
+  assert.equal(translateText("Buyurtmalar", "rus"), "Заказы");
+  assert.equal(translateText("Buyurtmalar", "eng"), "Orders");
+});
+
+test("Mini App can switch directly between translated languages", () => {
+  assert.equal(translateText("Заказы", "eng"), "Orders");
+  assert.equal(translateText("Orders", "uz"), "Buyurtmalar");
+});
+
+test("Mini App translates known phrases inside dynamic messages without altering usernames", () => {
+  assert.equal(
+    translateText(
+      "Sizda UZS bo‘yicha to‘lov so‘rovi kutilyapti. Admin tasdiqlashi yoki rad etishigacha yangisini yubora olmaysiz.",
+      "eng",
+    ),
+    "You have UZS payment request is pending. You cannot submit another request until an admin approves or rejects it.",
+  );
+  assert.equal(translateText("kunduz", "eng"), "kunduz");
+});

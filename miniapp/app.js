@@ -1,3 +1,5 @@
+import { translatePage, translateText } from "./i18n.js";
+
 let tg = window.Telegram?.WebApp;
 tg?.ready();
 tg?.expand();
@@ -90,6 +92,7 @@ let realtimeRefreshTimer = null;
 let realtimeReconnectAttempts = 0;
 let realtimeConnecting = false;
 let realtimeStopped = false;
+let languageObserver = null;
 
 async function api(path, options = {}) {
   initData = readInitData() || initData;
@@ -127,7 +130,10 @@ function formatTashkent(value) {
   if (!value) return "Noma'lum";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "Noma'lum";
-  return new Intl.DateTimeFormat("uz-UZ", {
+  const locale = profile?.language === "rus" ? "ru-RU"
+    : profile?.language === "eng" ? "en-US"
+      : "uz-UZ";
+  return new Intl.DateTimeFormat(locale, {
     timeZone: "Asia/Tashkent",
     dateStyle: "medium",
     timeStyle: "short",
@@ -494,6 +500,18 @@ function renderProfile() {
       <div class="profile-row"><span>Ro‘yxatdan o‘tgan</span><strong>${escapeHtml(formatTashkent(profile.registered_at))}</strong></div>
     </section>
     <section class="profile-tools">
+      <form class="language-form form-card">
+        <h2>Til sozlamasi</h2>
+        <label class="field"><span>Til</span>
+          <select name="language">
+            <option value="uz" ${profile.language === "uz" ? "selected" : ""}>🇺🇿 O‘zbekcha</option>
+            <option value="rus" ${profile.language === "rus" ? "selected" : ""}>🇷🇺 Русский</option>
+            <option value="eng" ${profile.language === "eng" ? "selected" : ""}>🇬🇧 English</option>
+          </select>
+        </label>
+        <button class="secondary-button" type="submit">Tilni saqlash</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
       <form class="promo-redeem-form form-card">
         <h2>Promokoddan foydalanish</h2>
         <label class="field"><span>Promokod</span><input name="code" maxlength="32" autocomplete="off" required></label>
@@ -1776,7 +1794,9 @@ function renderAdminPanel() {
 }
 
 function render() {
-  pageTitle.textContent = tabTitles[activeTab];
+  const language = profile?.language || "uz";
+  document.documentElement.lang = language === "rus" ? "ru" : language === "eng" ? "en" : "uz";
+  pageTitle.textContent = translateText(tabTitles[activeTab], language);
   const headerBalance = document.getElementById("headerBalance");
   const balanceText = headerBalance?.querySelector("span");
   if (balanceText) balanceText.textContent = `${Number(profile?.balance || 0)} UPcoin`;
@@ -1795,10 +1815,12 @@ function render() {
 
   if (!initData) {
     page.innerHTML = `<div class="empty">Mini App’ni Telegram ichidan oching. Shunda profilingiz va buyurtmalaringiz xavfsiz yuklanadi.</div>`;
+    translatePage(document.body, language);
     return;
   }
   if (loadError) {
     page.innerHTML = `<div class="empty error">${escapeHtml(loadError)}</div>`;
+    translatePage(document.body, language);
     return;
   }
 
@@ -1816,6 +1838,17 @@ function render() {
 
   if (notice) {
     page.insertAdjacentHTML("afterbegin", `<div class="empty">${escapeHtml(notice)}</div>`);
+  }
+  translatePage(document.body, language);
+  if (!languageObserver && typeof MutationObserver !== "undefined") {
+    languageObserver = new MutationObserver(() => {
+      translatePage(page, profile?.language || "uz");
+    });
+    languageObserver.observe(page, {
+      childList: true,
+      subtree: true,
+      characterData: true,
+    });
   }
   bindTabActions();
   bindOrderDetails();
@@ -2891,6 +2924,29 @@ function bindPromoForms() {
 }
 
 function bindProfileForms() {
+  page.querySelector(".language-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const language = form.elements.language.value;
+      await api("/api/me/language", {
+        method: "PUT",
+        body: JSON.stringify({ language }),
+      });
+      profile.language = language;
+      notice = "Til saqlandi. Bot keyingi xabarlarda shu tildan foydalanadi.";
+      render();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
   page.querySelector(".promo-redeem-form")?.addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -3880,6 +3936,8 @@ async function connectRealtime() {
 navItems.forEach(item => {
   item.addEventListener("click", () => goTo(item.dataset.tab));
 });
+
+document.getElementById("headerBalance")?.addEventListener("click", () => goTo("topup"));
 
 async function start() {
   for (let attempt = 0; attempt < 10 && !initData; attempt += 1) {
