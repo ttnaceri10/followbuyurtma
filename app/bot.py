@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     CallbackQuery,
+    ChatMemberUpdated,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -695,7 +696,7 @@ def build_bot(settings: Settings, repository: Repository):
                     error_message=localized(await user_language(user.id), "order_failed"),
                 )
                 return
-        elif query.invoice_payload.startswith("upcoin-topup:"):
+        elif query.invoice_payload.startswith(("upcoin-topup:", "premium:")):
             validate_payment = getattr(repository, "validate_upcoin_stars_payment", None)
             try:
                 valid = callable(validate_payment) and await _repository_call(
@@ -744,6 +745,13 @@ def build_bot(settings: Settings, repository: Repository):
             payment.invoice_payload,
             payment.telegram_payment_charge_id,
         )
+        if payment.invoice_payload.startswith("premium:"):
+            await message.answer(
+                "Premium obunangiz faollashtirildi."
+                if credited
+                else "Premium to‘lovi oldin qayta ishlangan yoki faollashtirilmadi."
+            )
+            return
         lang = await user_language(message.from_user.id)
         key = "payment_ok" if credited else "payment_duplicate"
         await message.answer(localized(lang, key))
@@ -1177,6 +1185,65 @@ def build_bot(settings: Settings, repository: Repository):
             "To‘lov tasdiqlandi." if parts[1] == "approve" else "To‘lov rad etildi.",
         )
 
+    @router.chat_member()
+    async def order_channel_membership_changed(event: ChatMemberUpdated) -> None:
+        member = event.new_chat_member.user
+        if not event.chat.username or event.from_user.id != member.id:
+            return
+        old_status = event.old_chat_member.status
+        new_status = event.new_chat_member.status
+        old_was_member = old_status in {"member", "administrator", "creator"} or (
+            old_status == "restricted" and event.old_chat_member.is_member
+        )
+        new_is_member = new_status in {"member", "administrator", "creator"} or (
+            new_status == "restricted" and event.new_chat_member.is_member
+        )
+        membership = "left" if new_status in {"left", "kicked"} and old_was_member else (
+            "member" if new_is_member and old_status in {"left", "kicked"} else None
+        )
+        if not membership:
+            return
+        update_membership = getattr(repository, "update_order_channel_membership", None)
+        if not callable(update_membership):
+            return
+        try:
+            result = await _repository_call(
+                update_membership,
+                member.id,
+                f"@{event.chat.username}",
+                membership,
+            )
+        except (ValueError, httpx.HTTPError):
+            logger.exception(
+                "Could not process channel leave for user %s in %s",
+                member.id,
+                event.chat.username,
+            )
+            return
+        if membership != "left" or not result.get("notified"):
+            return
+        channel_url = f"https://t.me/{event.chat.username}"
+        keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Kanalga qayta obuna bo‘lish", url=channel_url),
+        ]])
+        name = member.full_name or member.username or str(member.id)
+        try:
+            await event.bot.send_message(
+                member.id,
+                (
+                    f"Hurmatli {name}!\n"
+                    "Siz kanalni tark etdingiz.\n"
+                    "Kanalga qayta obuna bo‘lishingizni so‘raymiz.\n"
+                    "Agar muammo bo‘lgan bo‘lsa /help buyrug‘i bilan adminga murojaat qilishingiz mumkin."
+                ),
+                reply_markup=keyboard,
+            )
+        except TelegramAPIError:
+            logger.exception(
+                "Could not send channel leave warning to user %s",
+                member.id,
+            )
+
     @router.callback_query(F.data.startswith("verify_order:"))
     async def verify_order_subscription(callback: CallbackQuery) -> None:
         user = callback.from_user
@@ -1208,6 +1275,12 @@ def build_bot(settings: Settings, repository: Repository):
                 else localized(lang, "order_verify_failed")
             )
             await callback.answer(message, show_alert=True)
+            return
+        if result.get("already_rewarded"):
+            await callback.answer(
+                "Siz bu Kanalga Allaqachon Obuna bo‘lgansiz!",
+                show_alert=True,
+            )
             return
         await callback.answer(
             localized(

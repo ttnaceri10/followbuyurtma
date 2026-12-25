@@ -158,6 +158,38 @@ def test_order_creation_forwards_the_target_channel(monkeypatch) -> None:
     }
 
 
+def test_order_membership_updates_use_the_api_secret_authenticated_route(monkeypatch) -> None:
+    request_data = {}
+
+    class Response:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict:
+            return {"notified": True, "order_count": 1}
+
+    def fake_request(method, url, **kwargs):
+        request_data.update(method=method, url=url, **kwargs)
+        return Response()
+
+    monkeypatch.setattr("app.d1_client.httpx.request", fake_request)
+    client = D1Client("https://example.workers.dev", "test-secret")
+
+    result = client.update_order_channel_membership(42, "@example_channel", "left")
+
+    assert result == {"notified": True, "order_count": 1}
+    assert request_data["method"] == "POST"
+    assert request_data["url"] == (
+        "https://example.workers.dev/api/order-subscribers/membership"
+    )
+    assert request_data["headers"]["X-API-Secret"] == "test-secret"
+    assert request_data["json"] == {
+        "telegram_id": 42,
+        "channel_username": "@example_channel",
+        "membership": "left",
+    }
+
+
 def test_stars_order_payment_uses_dedicated_create_validate_and_complete_routes(monkeypatch) -> None:
     requests = []
 

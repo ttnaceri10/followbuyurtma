@@ -22,14 +22,17 @@ test("promocode configuration stores a usage cap and expiry in UTC", () => {
   }), /foydalanish limiti/);
 });
 
-function createPaymentsDb(payment) {
+function createPaymentsDb(payment, premiumActive = true) {
   return {
     prepare(query) {
       return {
         bind(payload) {
           return {
             first: async () => {
-              assert.match(query, /SELECT telegram_id, stars, status\s+FROM payments/);
+              if (/FROM premium_plans/.test(query)) {
+                return premiumActive ? { id: payload } : null;
+              }
+              assert.match(query, /SELECT telegram_id, stars, status, payment_type/);
               assert.equal(payload, payment.invoice_payload);
               return payment;
             },
@@ -40,7 +43,7 @@ function createPaymentsDb(payment) {
   };
 }
 
-async function validatePayment(payment, body) {
+async function validatePayment(payment, body, premiumActive = true) {
   return worker.fetch(
     new Request("https://worker.example/api/payments/validate", {
       method: "POST",
@@ -50,7 +53,7 @@ async function validatePayment(payment, body) {
       },
       body: JSON.stringify(body),
     }),
-    { API_SECRET: "test-secret", DB: createPaymentsDb(payment) },
+    { API_SECRET: "test-secret", DB: createPaymentsDb(payment, premiumActive) },
   );
 }
 
@@ -60,6 +63,7 @@ test("UPcoin Stars pre-checkout accepts the matching pending invoice", async () 
     telegram_id: 123,
     stars: 30,
     status: "pending",
+    payment_type: "upcoin",
   };
   const response = await validatePayment(payment, {
     telegram_id: 123,
@@ -67,9 +71,34 @@ test("UPcoin Stars pre-checkout accepts the matching pending invoice", async () 
     stars: 30,
     currency: "XTR",
   });
-
   assert.equal(response.status, 200);
   assert.deepEqual(await response.json(), { valid: true });
+});
+
+test("Premium Stars pre-checkout requires the matching active plan", async () => {
+  const payment = {
+    invoice_payload: "premium:invoice-1",
+    telegram_id: 123,
+    stars: 50,
+    status: "pending",
+    payment_type: "premium",
+    premium_plan_id: "plan-1",
+  };
+  const response = await validatePayment(payment, {
+    telegram_id: 123,
+    payload: payment.invoice_payload,
+    stars: 50,
+    currency: "XTR",
+  });
+  assert.deepEqual(await response.json(), { valid: true });
+
+  const inactivePlanResponse = await validatePayment(payment, {
+    telegram_id: 123,
+    payload: payment.invoice_payload,
+    stars: 50,
+    currency: "XTR",
+  }, false);
+  assert.deepEqual(await inactivePlanResponse.json(), { valid: false });
 });
 
 test("UPcoin Stars pre-checkout rejects mismatched user, amount, currency, or completed invoices", async () => {
@@ -78,6 +107,7 @@ test("UPcoin Stars pre-checkout rejects mismatched user, amount, currency, or co
     telegram_id: 123,
     stars: 30,
     status: "pending",
+    payment_type: "upcoin",
   };
   for (const values of [
     { telegram_id: 456, stars: 30, currency: "XTR" },

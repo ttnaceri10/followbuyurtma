@@ -26,7 +26,12 @@ async def main() -> None:
         await bot.set_webhook(
             webhook_url,
             secret_token=secret,
-            allowed_updates=["message", "callback_query", "pre_checkout_query"],
+            allowed_updates=[
+                "message",
+                "callback_query",
+                "pre_checkout_query",
+                "chat_member",
+            ],
             drop_pending_updates=False,
         )
         print(await bot.get_webhook_info())

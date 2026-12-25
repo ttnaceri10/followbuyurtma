@@ -51,3 +51,39 @@ test("contest draw selects only available participants and rejects an invalid wi
   assert.deepEqual(selectContestWinners([], 1), []);
   assert.throws(() => selectContestWinners(participants, 0), RangeError);
 });
+
+test("contest accepts one common prize for every winner", () => {
+  const contest = parseContestInput({
+    title: "Common prize",
+    winner_count: 2,
+    common_reward_type: "gift",
+    common_reward_description: "Gift card",
+  });
+
+  assert.equal(contest.rewardMode, "same");
+  assert.equal(contest.commonRewardType, "gift");
+  assert.equal(contest.commonRewardDescription, "Gift card");
+});
+
+test("contest accepts distinct prizes for each winning place and rejects missing prizes", () => {
+  const contest = parseContestInput({
+    title: "Place prizes",
+    winner_count: 2,
+    reward_mode: "per_place",
+    prizes: [
+      { reward_type: "upcoins", reward_upcoins: 100 },
+      { reward_type: "gift", description: "Special item" },
+    ],
+  });
+
+  assert.deepEqual(contest.prizes, [
+    { position: 1, rewardType: "upcoins", rewardUpcoins: 100, description: "" },
+    { position: 2, rewardType: "gift", rewardUpcoins: 0, description: "Special item" },
+  ]);
+  assert.throws(() => parseContestInput({
+    title: "Missing prize",
+    winner_count: 2,
+    reward_mode: "per_place",
+    prizes: [{ reward_type: "upcoins", reward_upcoins: 100 }],
+  }), /Har bir o'rin uchun alohida mukofotni kiriting/);
+});

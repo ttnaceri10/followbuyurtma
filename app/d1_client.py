@@ -217,6 +217,22 @@ class D1Client:
             },
         )
 
+    def update_order_channel_membership(
+        self,
+        telegram_id: int,
+        channel_username: str,
+        membership: str,
+    ) -> dict:
+        return self._request(
+            "POST",
+            "/api/order-subscribers/membership",
+            json={
+                "telegram_id": telegram_id,
+                "channel_username": channel_username,
+                "membership": membership,
+            },
+        )
+
     def list_orders(self, telegram_id: int) -> list[dict]:
         return self._request("GET", f"/api/users/{telegram_id}/orders")["orders"]
 
