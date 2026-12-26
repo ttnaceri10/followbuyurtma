@@ -11,6 +11,17 @@ Production backend Cloudflare Workers va D1'dan foydalanadi:
 - Migratsiya: `npx wrangler d1 migrations apply follow-buyurtma-db --remote`
 - Deploy: `npm run deploy`
 
+## Super-admin AI yordamchisi
+
+Mini App admin panelidagi AI chat faqat `super_admin` uchun ochiq. U Cloudflare Workers AI (`AI` binding) orqali ishlaydi; Cloudflare kvotasi token emas, kuniga 10 000 Neurons. O‘qish so‘rovlari mavjud admin API'laridan foydalanadi, barcha o‘zgartirishlar esa 5 daqiqalik ko‘rib chiqish kartasida ko‘rsatiladi va super-admin tasdiqlamaguncha bajarilmaydi. Tasdiqlangan amallar audit jadvaliga yoziladi.
+
+Deploydan oldin AI binding sozlanganini tekshiring, so‘ng D1 migratsiyasini va Worker deployini bajaring:
+
+```powershell
+npx wrangler d1 migrations apply follow-buyurtma-db --remote
+npm run deploy
+```
+
 Lokal Worker sinovidan oldin lokal D1'ga migratsiyalarni qo'llang, aks holda jadvallar mavjud bo'lmagani uchun API va WebSocket ticket so'rovlari xato beradi:
 
 ```powershell

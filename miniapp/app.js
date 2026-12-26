@@ -59,6 +59,10 @@ let notice = "";
 let adminData = null;
 let adminError = "";
 let adminSection = "overview";
+let adminAiMessages = [];
+let adminAiPendingAction = null;
+let adminAiError = "";
+let adminAiSending = false;
 let adminContests = [];
 let adminEvents = [];
 let adminUsers = [];
@@ -736,6 +740,7 @@ function adminSectionNav(active) {
       ${item("premium", "★", "Premium", canManagePremium)}
       ${item("subscriptions", "◎", "Obunalar", canManageSubscriptions)}
       ${item("roles", "⚙", "Rollar", canManageRoles)}
+      ${item("ai", "✦", "AI yordamchi", isSuperAdmin)}
     </nav>
   `;
 }
@@ -1721,6 +1726,51 @@ function renderAdminRoles() {
   `;
 }
 
+function renderAdminAi() {
+  if (profile?.admin_role !== "super_admin") {
+    return `<section class="admin-page"><div class="empty error">Bu bo‘lim faqat super_admin uchun.</div></section>`;
+  }
+  const messages = adminAiMessages.map(message => `
+    <article class="admin-ai-message ${message.role === "user" ? "user" : "assistant"}">
+      <strong>${message.role === "user" ? "Siz" : "AI yordamchi"}</strong>
+      <p>${escapeHtml(message.content)}</p>
+    </article>
+  `).join("");
+  const pending = adminAiPendingAction;
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("ai")}
+      ${adminPageHeader("AI yordamchi", "Admin ishlarini so‘rang. O‘qish amallari bajariladi, o‘zgartirishlar esa faqat siz tasdiqlaganingizdan keyin bajariladi.")}
+      <div class="admin-ai-notice">Har bir o‘zgartirishdan oldin amal tafsilotlari ko‘rsatiladi. Tasdiqlash muddati 5 daqiqa.</div>
+      ${adminAiError ? `<div class="empty error">${escapeHtml(adminAiError)}</div>` : ""}
+      <section class="admin-ai-chat" aria-live="polite">
+        ${messages || `<div class="empty">Masalan: “Jami userlar sonini ko‘rsat” yoki “123456 ID userga 10 UPcoin yubor”.</div>`}
+        ${adminAiSending ? `<div class="form-hint">AI javob tayyorlamoqda...</div>` : ""}
+      </section>
+      ${pending ? `
+        <section class="admin-ai-confirm">
+          <h3>Tasdiqlash kutilmoqda</h3>
+          <p>${escapeHtml(pending.method)} ${escapeHtml(pending.path)}</p>
+          <pre>${escapeHtml(JSON.stringify(pending.preview, null, 2))}</pre>
+          <p class="form-hint">Muddati: ${escapeHtml(formatTashkent(pending.expires_at))}</p>
+          <div class="form-actions">
+            <button class="primary-button" type="button" data-ai-confirm="${escapeHtml(pending.id)}">Amalni tasdiqlash</button>
+            <button class="secondary-button danger-button" type="button" data-ai-cancel="${escapeHtml(pending.id)}">Bekor qilish</button>
+          </div>
+        </section>
+      ` : ""}
+      <form class="admin-ai-form">
+        <label class="field"><span>AI yordamchiga xabar</span>
+          <textarea name="message" rows="3" maxlength="4000" placeholder="Nima qilish kerakligini yozing..." required></textarea>
+        </label>
+        <button class="primary-button" type="submit" ${adminAiSending ? "disabled" : ""}>Yuborish</button>
+        <button class="secondary-button" type="button" data-ai-clear>Chat tarixini tozalash</button>
+      </form>
+    </section>
+  `;
+}
+
 function renderAdminPanel() {
   if (adminError) {
     return `
@@ -1730,6 +1780,7 @@ function renderAdminPanel() {
       </section>
     `;
   }
+  if (adminSection === "ai") return renderAdminAi();
   if (adminSection === "users") return renderAdminUsers();
   if (adminSection === "coins") return renderAdminCoins();
   if (adminSection === "orders") return renderAdminOrders();
@@ -1889,6 +1940,7 @@ function render() {
   bindContestForms();
   bindRoleForms();
   bindSubscriptionForms();
+  bindAdminAiForms();
 }
 
 function bindTabActions() {
@@ -1900,6 +1952,68 @@ function bindTabActions() {
     button.addEventListener("click", () => openAdminSection(button.dataset.adminSection));
   });
   page.querySelector("[data-check-subscriptions]")?.addEventListener("click", checkSubscriptions);
+}
+
+function bindAdminAiForms() {
+  page.querySelector(".admin-ai-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = new FormData(form).get("message")?.toString().trim();
+    if (!message || adminAiSending) return;
+    adminAiSending = true;
+    adminAiError = "";
+    render();
+    try {
+      await api("/api/admin/me/ai-chat", {
+        method: "POST",
+        body: JSON.stringify({ message }),
+      });
+      const state = await api("/api/admin/me/ai-chat");
+      adminAiMessages = state.messages;
+      adminAiPendingAction = state.pending_action;
+    } catch (error) {
+      adminAiError = error.message;
+    } finally {
+      adminAiSending = false;
+      render();
+    }
+  });
+  page.querySelector("[data-ai-confirm]")?.addEventListener("click", async event => {
+    await submitAdminAiAction("confirm", event.currentTarget.dataset.aiConfirm);
+  });
+  page.querySelector("[data-ai-cancel]")?.addEventListener("click", async event => {
+    await submitAdminAiAction("cancel", event.currentTarget.dataset.aiCancel);
+  });
+  page.querySelector("[data-ai-clear]")?.addEventListener("click", async () => {
+    adminAiError = "";
+    try {
+      await api("/api/admin/me/ai-chat", {
+        method: "POST",
+        body: JSON.stringify({ operation: "clear" }),
+      });
+      adminAiMessages = [];
+      adminAiPendingAction = null;
+    } catch (error) {
+      adminAiError = error.message;
+    }
+    render();
+  });
+}
+
+async function submitAdminAiAction(operation, actionId) {
+  adminAiError = "";
+  try {
+    await api("/api/admin/me/ai-chat", {
+      method: "POST",
+      body: JSON.stringify({ operation, action_id: actionId }),
+    });
+    const state = await api("/api/admin/me/ai-chat");
+    adminAiMessages = state.messages;
+    adminAiPendingAction = state.pending_action;
+  } catch (error) {
+    adminAiError = error.message;
+  }
+  render();
 }
 
 async function checkSubscriptions(renderDuringCheck = true) {
@@ -1977,9 +2091,19 @@ async function openAdminSection(section) {
   activeTab = "admin";
   adminSection = section;
   adminError = "";
+  if (section === "ai" && profile?.admin_role !== "super_admin") {
+    adminError = "AI yordamchidan faqat super_admin foydalana oladi.";
+    render();
+    return;
+  }
   render();
   try {
-    if (section === "overview") {
+    if (section === "ai") {
+      const state = await api("/api/admin/me/ai-chat");
+      adminAiMessages = state.messages;
+      adminAiPendingAction = state.pending_action;
+      adminAiError = "";
+    } else if (section === "overview") {
       adminData = await api("/api/admin/me/overview");
     } else if (section === "orders") {
       adminOrderQuery = "";

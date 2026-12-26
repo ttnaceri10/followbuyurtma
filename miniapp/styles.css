@@ -240,6 +240,18 @@ th { color: var(--muted); font-weight: 700; }
 .permission-list { display: grid; gap: 8px; }
 .permission-option { display: flex; align-items: center; gap: 9px; color: var(--text); font-size: 13px; }
 .permission-option input { accent-color: var(--cyan); width: 16px; height: 16px; }
+.admin-ai-notice { padding: 11px 13px; border: 1px solid rgba(53,215,255,.2); border-radius: 12px; background: rgba(53,215,255,.05); color: var(--muted); font-size: 12px; line-height: 1.5; }
+.admin-ai-chat { display: grid; gap: 10px; max-height: 52vh; overflow-y: auto; padding: 3px; }
+.admin-ai-message { max-width: 92%; padding: 11px 13px; border: 1px solid var(--line); border-radius: 14px; background: var(--card); overflow-wrap: anywhere; }
+.admin-ai-message.user { justify-self: end; border-color: rgba(53,215,255,.24); background: rgba(53,215,255,.07); }
+.admin-ai-message strong { color: var(--cyan); font-size: 11px; }
+.admin-ai-message p { margin: 5px 0 0; white-space: pre-wrap; font-size: 13px; line-height: 1.5; }
+.admin-ai-confirm { display: grid; gap: 9px; padding: 14px; border: 1px solid rgba(255,209,102,.3); border-radius: 15px; background: rgba(255,209,102,.05); }
+.admin-ai-confirm h3, .admin-ai-confirm p { margin: 0; }
+.admin-ai-confirm h3 { font-size: 14px; }
+.admin-ai-confirm > p { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.admin-ai-confirm pre { max-height: 240px; overflow: auto; margin: 0; padding: 10px; border-radius: 10px; background: rgba(0,0,0,.25); color: var(--text); font: 11px/1.5 "Courier New", Courier, monospace; white-space: pre-wrap; overflow-wrap: anywhere; }
+.admin-ai-form { display: grid; gap: 9px; padding: 13px; border: 1px solid var(--line); border-radius: 15px; background: var(--card); }
 .admin-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .user-chart-card { display: grid; gap: 12px; padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
 .user-chart { display: flex; min-height: 150px; align-items: flex-end; gap: 4px; overflow-x: auto; padding: 10px 2px 0; }

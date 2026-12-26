@@ -9,6 +9,9 @@ ORDER_CHANNEL_USERNAME = "@FollowBuyurtmalar"
 directory = "./miniapp"
 binding = "ASSETS"
 
+[ai]
+binding = "AI"
+
 [[d1_databases]]
 binding = "DB"
 database_name = "follow-buyurtma-db"

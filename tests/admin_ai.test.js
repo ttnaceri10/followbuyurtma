@@ -1,0 +1,176 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import worker, {
+  normalizeAdminAiToolRequest,
+  sanitizeAdminAiResult,
+} from "../worker/src/index.js";
+
+test("AI admin API tool accepts only relative admin routes and valid methods", () => {
+  assert.deepEqual(normalizeAdminAiToolRequest({
+    method: "get",
+    path: "/api/admin/me/users?limit=10",
+  }), {
+    method: "GET",
+    path: "/api/admin/me/users?limit=10",
+    body: {},
+  });
+  assert.throws(() => normalizeAdminAiToolRequest({
+    method: "POST",
+    path: "https://evil.example/api/admin/me/users",
+  }), /path is not allowed/);
+  assert.throws(() => normalizeAdminAiToolRequest({
+    method: "GET",
+    path: "/api/admin/me/ai-chat",
+  }), /path is not allowed/);
+  assert.throws(() => normalizeAdminAiToolRequest({
+    method: "GET",
+    path: "/api/admin/me/users",
+    body: { active: true },
+  }), /cannot include a body/);
+  assert.throws(() => normalizeAdminAiToolRequest({
+    method: "POST",
+    path: "/api/admin/me/subscriptions",
+    body: { bot_token: "must-not-be-forwarded" },
+  }), /Credentials cannot be sent/);
+});
+
+test("AI admin results redact credential fields and mask card numbers", () => {
+  assert.deepEqual(sanitizeAdminAiResult({
+    bot_token: "must-not-leak",
+    card: "8600123412345678",
+    nested: { api_key: "also-secret" },
+  }), {
+    bot_token: "[redacted]",
+    card: "************5678",
+    nested: { api_key: "[redacted]" },
+  });
+});
+
+async function createTelegramInitData(botToken, user) {
+  const params = new URLSearchParams({
+    auth_date: String(Math.floor(Date.now() / 1000)),
+    user: JSON.stringify(user),
+  });
+  const dataCheckString = [...params.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+  const encoder = new TextEncoder();
+  const hmac = async (keyBytes, value) => {
+    const key = await crypto.subtle.importKey(
+      "raw",
+      keyBytes,
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    return new Uint8Array(await crypto.subtle.sign("HMAC", key, encoder.encode(value)));
+  };
+  const secret = await hmac(encoder.encode("WebAppData"), botToken);
+  const hash = [...await hmac(secret, dataCheckString)]
+    .map(byte => byte.toString(16).padStart(2, "0")).join("");
+  params.set("hash", hash);
+  return params.toString();
+}
+
+function createAdminAiDb(role) {
+  const writes = [];
+  return {
+    writes,
+    async batch(statements) {
+      writes.push(...statements.map(statement => statement.query));
+      return [];
+    },
+    prepare(query) {
+      let values = [];
+      const statement = {
+        query,
+        bind(...args) {
+          values = args;
+          return statement;
+        },
+        async first() {
+          if (/SELECT status FROM users/.test(query)) return { status: "active" };
+          if (/SELECT role FROM administrators/.test(query)) {
+            return role ? { role } : null;
+          }
+          return null;
+        },
+        async all() {
+          if (/SELECT role, content FROM admin_ai_messages/.test(query)) {
+            return { results: [] };
+          }
+          return { results: [] };
+        },
+        async run() {
+          writes.push(query);
+          return { meta: { changes: 1 } };
+        },
+      };
+      return statement;
+    },
+  };
+}
+
+test("AI admin chat is denied to non-super-admins before invoking Workers AI", async () => {
+  const botToken = "test-bot-token";
+  const db = createAdminAiDb(null);
+  let aiCalled = false;
+  const initData = await createTelegramInitData(botToken, { id: 1234, first_name: "Test" });
+  const response = await worker.fetch(
+    new Request("https://worker.example/api/admin/me/ai-chat", {
+      headers: { "X-Telegram-Init-Data": initData },
+    }),
+    { DB: db, BOT_TOKEN: botToken, AI: { run: async () => { aiCalled = true; } } },
+  );
+
+  assert.equal(response.status, 403);
+  assert.equal(aiCalled, false);
+});
+
+test("AI admin writes are saved as pending previews without executing the API action", async () => {
+  const botToken = "test-bot-token";
+  const db = createAdminAiDb("super_admin");
+  const initData = await createTelegramInitData(botToken, { id: 1234, first_name: "Test" });
+  const response = await worker.fetch(
+    new Request("https://worker.example/api/admin/me/ai-chat", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Telegram-Init-Data": initData,
+      },
+      body: JSON.stringify({ message: "Ushbu userga 10 UPcoin yubor" }),
+    }),
+    {
+      DB: db,
+      BOT_TOKEN: botToken,
+      AI: {
+        run: async () => ({
+          choices: [{
+            message: {
+              tool_calls: [{
+                id: "call-1",
+                function: {
+                  name: "admin_api_request",
+                  arguments: JSON.stringify({
+                    method: "POST",
+                    path: "/api/admin/me/users/999/upcoins",
+                    body: { amount: 10 },
+                  }),
+                },
+              }],
+            },
+          }],
+        }),
+      },
+    },
+  );
+
+  const result = await response.json();
+  assert.equal(response.status, 200);
+  assert.equal(result.pending_action.method, "POST");
+  assert.equal(result.pending_action.path, "/api/admin/me/users/999/upcoins");
+  assert.ok(db.writes.some(query => /INSERT INTO admin_ai_pending_actions/.test(query)));
+  assert.ok(!db.writes.some(query => /UPDATE wallets|INSERT INTO transactions/.test(query)));
+});
