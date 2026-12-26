@@ -2441,16 +2441,31 @@ async function handleTelegramStartFallback(update, env) {
         rus: "Добро пожаловать в Follow Buyurtma.",
         eng: "Welcome to Follow Buyurtma.",
       }[language];
+      const menu = language === "rus"
+        ? [
+            [{ text: "OPEN" }, { text: "💎 Купить UPcoin" }],
+            [{ text: "📦 Мои заказы" }, { text: "💰 Баланс" }],
+            [{ text: "📨 Пригласить друга" }],
+            [{ text: "🌐 Сменить язык" }],
+          ]
+        : language === "eng"
+          ? [
+              [{ text: "OPEN" }, { text: "💎 Buy UPcoin" }],
+              [{ text: "📦 My orders" }, { text: "💰 Balance" }],
+              [{ text: "📨 Invite a friend" }],
+              [{ text: "🌐 Change language" }],
+            ]
+          : [
+              [{ text: "OPEN" }, { text: "💎 UPcoin olish" }],
+              [{ text: "📦 Buyurtmalarim" }, { text: "💰 Balans" }],
+              [{ text: "📨 Do‘st taklif qilish" }],
+              [{ text: "🌐 Tilni o'zgartirish" }],
+            ];
       await telegramApi(env, "sendMessage", {
         chat_id: chatId,
         text: welcome,
         reply_markup: {
-          keyboard: [
-            [{ text: "OPEN" }, { text: "💎 UPcoin olish" }],
-            [{ text: "📦 Buyurtmalarim" }, { text: "💰 Balans" }],
-            [{ text: "📨 Do‘st taklif qilish" }],
-            [{ text: "🌐 Tilni o'zgartirish" }],
-          ],
+          keyboard: menu,
           resize_keyboard: true,
           is_persistent: true,
         },

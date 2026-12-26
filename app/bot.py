@@ -576,13 +576,10 @@ def build_bot(settings: Settings, repository: Repository):
     async def continue_start(
         message: Message,
         lang: str,
-        notify_language: bool = False,
     ) -> None:
         user = message.from_user
         if user and not await has_access(message, user.id, lang):
             return
-        if notify_language:
-            await message.answer(localized(lang, "language_changed"))
         await send_welcome(message, lang)
 
     @router.message(CommandStart())
@@ -657,7 +654,8 @@ def build_bot(settings: Settings, repository: Repository):
         await ensure_user(user.id, user.username, user.first_name)
         lang = LANGUAGE_LABELS[message.text]
         await set_user_language(user.id, lang)
-        await continue_start(message, lang, notify_language=True)
+        await message.answer(localized(lang, "language_changed"))
+        await continue_start(message, lang)
 
     @router.pre_checkout_query()
     async def pre_checkout(query: PreCheckoutQuery) -> None:

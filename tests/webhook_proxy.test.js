@@ -145,3 +145,64 @@ test("Telegram /start fallback answers directly from the Worker", async () => {
     globalThis.fetch = originalFetch;
   }
 });
+
+test("Telegram language selection replaces the language keyboard in the Worker fallback", async () => {
+  const originalFetch = globalThis.fetch;
+  let sentMessage = null;
+  globalThis.fetch = async (url, options) => {
+    if (String(url).includes("api.telegram.org")) {
+      sentMessage = JSON.parse(options.body);
+      return new Response('{"ok":true,"result":{}}', {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    throw new Error("Vercel Python fallback must not receive language updates");
+  };
+  const db = {
+    async batch() { return []; },
+    prepare(query) {
+      const statement = {
+        bind() { return statement; },
+        async first() { return null; },
+        async all() { return { results: [] }; },
+        async run() { return { meta: { changes: 1 } }; },
+      };
+      return statement;
+    },
+  };
+
+  try {
+    const response = await worker.fetch(
+      new Request("https://worker.example/webhook", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Telegram-Bot-Api-Secret-Token": "expected",
+        },
+        body: JSON.stringify({
+          update_id: 2,
+          message: {
+            chat: { id: 1234 },
+            text: "🇷🇺 Русский",
+            from: { id: 1234, first_name: "Test" },
+          },
+        }),
+      }),
+      {
+        DB: db,
+        BOT_TOKEN: "test-token",
+        TELEGRAM_WEBHOOK_SECRET: "expected",
+        PYTHON_WEBHOOK_URL: "https://python.example/webhook",
+      },
+    );
+
+    assert.equal(response.status, 200);
+    assert.equal(sentMessage.chat_id, 1234);
+    assert.equal(sentMessage.reply_markup.resize_keyboard, true);
+    assert.match(sentMessage.reply_markup.keyboard.flat().map(item => item.text).join("|"),
+      /Купить UPcoin|Мои заказы|Сменить язык/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFile } from "node:fs/promises";
 
 import worker, {
   ADMIN_AI_MODEL,
@@ -9,6 +10,14 @@ import worker, {
 
 test("AI assistant uses the exact Cloudflare Gemma model ID", () => {
   assert.equal(ADMIN_AI_MODEL, "@cf/google/gemma-4-26b-a4b-it");
+});
+
+test("AI confirmation and super-admin shortcuts expose clear action labels", async () => {
+  const app = await readFile(new URL("../miniapp/app.js", import.meta.url), "utf8");
+  assert.match(app, />Ruxsat</);
+  assert.match(app, />Rad etish</);
+  assert.match(app, /data-admin-section="ai"/);
+  assert.match(app, /AI yordamchi/);
 });
 
 test("AI admin API tool accepts only relative admin routes and valid methods", () => {

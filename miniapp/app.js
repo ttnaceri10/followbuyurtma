@@ -1755,8 +1755,8 @@ function renderAdminAi() {
           <pre>${escapeHtml(JSON.stringify(pending.preview, null, 2))}</pre>
           <p class="form-hint">Muddati: ${escapeHtml(formatTashkent(pending.expires_at))}</p>
           <div class="form-actions">
-            <button class="primary-button" type="button" data-ai-confirm="${escapeHtml(pending.id)}">Amalni tasdiqlash</button>
-            <button class="secondary-button danger-button" type="button" data-ai-cancel="${escapeHtml(pending.id)}">Bekor qilish</button>
+            <button class="primary-button" type="button" data-ai-confirm="${escapeHtml(pending.id)}">Ruxsat</button>
+            <button class="secondary-button danger-button" type="button" data-ai-cancel="${escapeHtml(pending.id)}">Rad etish</button>
           </div>
         </section>
       ` : ""}
@@ -1854,6 +1854,11 @@ function renderAdminPanel() {
         ${can("announcements.manage") ? `
           <button class="admin-shortcut" type="button" data-admin-section="announcements">
             <span>↗</span><strong>E’lon</strong><small>Userlarga xabar yuborish</small>
+          </button>
+        ` : ""}
+        ${isSuperAdmin ? `
+          <button class="admin-shortcut" type="button" data-admin-section="ai">
+            <span>✦</span><strong>AI yordamchi</strong><small>Admin ishlarini AI bilan bajarish</small>
           </button>
         ` : ""}
       </section>
