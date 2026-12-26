@@ -608,7 +608,7 @@ function requirePermission(access, permission) {
   );
 }
 
-const ADMIN_AI_MODEL = "@cf/google/gemma-4-26b-a4-it";
+export const ADMIN_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const ADMIN_AI_ACTION_TTL_MS = 5 * 60 * 1000;
 const ADMIN_AI_TOOL = {
   type: "function",
@@ -3414,8 +3414,12 @@ async function handleRequest(request, env) {
                ) AS already_won
         FROM quiz_games
         WHERE quiz_games.status = 'active'
+          AND NOT EXISTS (
+            SELECT 1 FROM quiz_winners
+            WHERE game_id = quiz_games.id AND telegram_id = ?
+          )
         ORDER BY quiz_games.created_at DESC
-      `).bind(user.id).all();
+      `).bind(user.id, user.id).all();
       return json({
         games: result.results.map(game => ({
           id: game.id,

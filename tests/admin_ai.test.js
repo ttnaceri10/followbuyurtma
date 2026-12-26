@@ -2,9 +2,14 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import worker, {
+  ADMIN_AI_MODEL,
   normalizeAdminAiToolRequest,
   sanitizeAdminAiResult,
 } from "../worker/src/index.js";
+
+test("AI assistant uses the exact Cloudflare Gemma model ID", () => {
+  assert.equal(ADMIN_AI_MODEL, "@cf/google/gemma-4-26b-a4b-it");
+});
 
 test("AI admin API tool accepts only relative admin routes and valid methods", () => {
   assert.deepEqual(normalizeAdminAiToolRequest({
