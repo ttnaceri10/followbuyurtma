@@ -620,17 +620,23 @@ const ADMIN_AI_TOOL = {
       properties: {
         method: { type: "string", enum: ["GET", "POST", "PUT", "PATCH", "DELETE"] },
         path: { type: "string", description: "A relative /api/admin/me/... path. Never include credentials." },
-        body: { type: "object", description: "JSON request body; omit for GET requests." },
+        body: {
+          type: "object",
+          description: "Complete JSON body for POST/PUT/PATCH/DELETE. Game POST fields: title, question, game_type, choices, correct_choice_index, reward_upcoins, status. Promocode POST fields: code, reward_type, reward_value, max_uses, expires_at, status.",
+        },
       },
       required: ["method", "path"],
     },
   },
 };
-const ADMIN_AI_SYSTEM_PROMPT = [
+export const ADMIN_AI_SYSTEM_PROMPT = [
   "You are the FollowBuyurtma administrative assistant. Respond in the user's language, usually Uzbek.",
   "Use admin_api_request only for tasks within /api/admin/me/. Existing APIs enforce authorization.",
   "Known read routes: GET /overview, /orders, /payments, /upcoin-requests, /upcoin-prices, /payment-cards, /users, /announcements/roles, /rewards, /premium-plans, /contests, /events, /games, /promocodes, /subscriptions, and /roles.",
   "Known write routes: PUT /upcoin-prices and /rewards; POST /payment-cards, /users, /announcements, /discount-campaigns, /premium-plans, /contests, /events, /games, /promocodes, /subscriptions, and /roles.",
+  "For game creation use POST /api/admin/me/games with body: {title, question, game_type ('quiz' or 'true_false'), choices ([{text,image_data}]), correct_choice_index, reward_upcoins, status}. For true_false, choices must be [{text:'To‘g‘ri',image_data:null},{text:'Noto‘g‘ri',image_data:null}] and correct_choice_index must be 0 or 1.",
+  "For promocode creation use POST /api/admin/me/promocodes with body: {code, reward_type ('upcoins' or 'discount'), reward_value, max_uses, expires_at, status}. max_uses and expires_at are required. reward_type='upcoins' uses UPcoin; reward_type='discount' uses the same reward_value as percent.",
+  "For any create/update/delete action, include complete required fields, never invent IDs or credentials, and let the confirmation preview be the final gate.",
   "Existing ID-based actions include users/{telegram_id} (PUT), users/{telegram_id}/upcoins and /upcoins/deduct (POST), admins/{telegram_id}/role (PUT), payment-cards/{id} (POST), upcoin-requests/{uuid} (POST), orders/{id}/progress and /cancel (POST), payments/{charge_id}/refund (POST), discount-campaigns/{uuid}/stop (POST), premium-plans/{uuid} (PUT), premium-requests/{uuid}/decision (POST), contests/{uuid} and /finish (PUT/POST), and events, games, promocodes, subscriptions/{id} item routes (their existing PUT/POST/DELETE methods).",
   "For ambiguous route details or required fields, first read the relevant list/detail endpoint or ask the user; never guess destructive targets.",
   "GET requests can read data. Every other method is only a proposed action; the server will show a preview and require explicit human confirmation.",

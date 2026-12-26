@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 
 import worker, {
   ADMIN_AI_MODEL,
+  ADMIN_AI_SYSTEM_PROMPT,
   normalizeAdminAiToolRequest,
   sanitizeAdminAiResult,
 } from "../worker/src/index.js";
@@ -14,10 +15,47 @@ test("AI assistant uses the exact Cloudflare Gemma model ID", () => {
 
 test("AI confirmation and super-admin shortcuts expose clear action labels", async () => {
   const app = await readFile(new URL("../miniapp/app.js", import.meta.url), "utf8");
+  const css = await readFile(new URL("../miniapp/styles.css", import.meta.url), "utf8");
   assert.match(app, />Ruxsat</);
   assert.match(app, />Rad etish</);
   assert.match(app, /data-admin-section="ai"/);
   assert.match(app, /AI yordamchi/);
+  assert.match(app, /admin-nav-group/);
+  assert.match(css, /position:\s*sticky;\s*bottom:/);
+});
+
+test("AI system prompt grants game and promocode creation instructions", () => {
+  assert.match(ADMIN_AI_SYSTEM_PROMPT, /POST \/api\/admin\/me\/games/);
+  assert.match(ADMIN_AI_SYSTEM_PROMPT, /POST \/api\/admin\/me\/promocodes/);
+  assert.match(ADMIN_AI_SYSTEM_PROMPT, /confirmation preview|tasdiqlash/i);
+  assert.deepEqual(normalizeAdminAiToolRequest({
+    method: "POST",
+    path: "/api/admin/me/games",
+    body: {
+      title: "Test",
+      question: "Savol",
+      game_type: "true_false",
+      choices: [
+        { text: "To‘g‘ri", image_data: null },
+        { text: "Noto‘g‘ri", image_data: null },
+      ],
+      correct_choice_index: 0,
+      reward_upcoins: 5,
+      status: "active",
+    },
+  }).method, "POST");
+  assert.deepEqual(normalizeAdminAiToolRequest({
+    method: "POST",
+    path: "/api/admin/me/promocodes",
+    body: {
+      code: "SAVE10",
+      reward_type: "discount",
+      reward_value: 10,
+      max_uses: 100,
+      expires_at: "2027-01-01T00:00:00.000Z",
+      status: "active",
+    },
+  }).method, "POST");
 });
 
 test("AI admin API tool accepts only relative admin routes and valid methods", () => {

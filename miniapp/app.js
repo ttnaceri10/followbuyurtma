@@ -724,23 +724,43 @@ function adminSectionNav(active) {
     : "";
   return `
     <nav class="admin-section-nav" aria-label="Admin bo‘limlari">
-      ${item("overview", "▦", "Dashboard", can("dashboard.view"))}
-      ${item("orders", "◷", "Buyurtmalar", canManageOrders)}
-      ${item("payments", "◈", "To‘lovlar", canManagePayments)}
-      ${item("cards", "▤", "Admin kartalari", canManagePayments)}
-      ${item("users", "♙", "Foydalanuvchilar", canManageUsers)}
-      ${item("coins", "✦", "UPcoin", canManageCoins)}
-      ${item("pricing", "¤", "UPcoin narxi", canManagePricing)}
-      ${item("events", "✧", "Tadbirlar", canManageEvents)}
-      ${item("contests", "♢", "Konkurslar", canManageContests)}
-      ${item("promocodes", "⌁", "Promokodlar", canManagePromocodes)}
-      ${item("games", "✓", "O‘yinlar", canManageGames)}
-      ${item("announcements", "↗", "E’lon", canManageAnnouncements)}
-      ${item("rewards", "✧", "Bonus va chegirma", canManageRewards)}
-      ${item("premium", "★", "Premium", canManagePremium)}
-      ${item("subscriptions", "◎", "Obunalar", canManageSubscriptions)}
-      ${item("roles", "⚙", "Rollar", canManageRoles)}
-      ${item("ai", "✦", "AI yordamchi", isSuperAdmin)}
+      <div class="admin-nav-group">
+        <span class="admin-nav-group-title">Asosiy</span>
+        <div class="admin-nav-items">
+          ${item("overview", "▦", "Dashboard", can("dashboard.view"))}
+          ${item("ai", "✦", "AI yordamchi", isSuperAdmin)}
+        </div>
+      </div>
+      <div class="admin-nav-group">
+        <span class="admin-nav-group-title">Foydalanuvchilar</span>
+        <div class="admin-nav-items">
+          ${item("users", "♙", "Foydalanuvchilar", canManageUsers)}
+          ${item("coins", "✦", "UPcoin", canManageCoins)}
+          ${item("roles", "⚙", "Rollar", canManageRoles)}
+        </div>
+      </div>
+      <div class="admin-nav-group">
+        <span class="admin-nav-group-title">Biznes</span>
+        <div class="admin-nav-items">
+          ${item("orders", "◷", "Buyurtmalar", canManageOrders)}
+          ${item("payments", "◈", "To‘lovlar", canManagePayments)}
+          ${item("cards", "▤", "Admin kartalari", canManagePayments)}
+          ${item("pricing", "¤", "UPcoin narxi", canManagePricing)}
+          ${item("premium", "★", "Premium", canManagePremium)}
+          ${item("rewards", "✧", "Bonus va chegirma", canManageRewards)}
+          ${item("subscriptions", "◎", "Obunalar", canManageSubscriptions)}
+        </div>
+      </div>
+      <div class="admin-nav-group">
+        <span class="admin-nav-group-title">Kontent</span>
+        <div class="admin-nav-items">
+          ${item("events", "✧", "Tadbirlar", canManageEvents)}
+          ${item("contests", "♢", "Konkurslar", canManageContests)}
+          ${item("promocodes", "⌁", "Promokodlar", canManagePromocodes)}
+          ${item("games", "✓", "O‘yinlar", canManageGames)}
+          ${item("announcements", "↗", "E’lon", canManageAnnouncements)}
+        </div>
+      </div>
     </nav>
   `;
 }
