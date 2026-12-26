@@ -1,4 +1,5 @@
 import { translatePage, translateText } from "./i18n.js";
+import { formatCardNumber, formatCardNumberInput } from "./card_number.js";
 
 let tg = window.Telegram?.WebApp;
 tg?.ready();
@@ -341,19 +342,20 @@ function renderOrderList(orders, emptyMessage, filter = "") {
             </form>
             <form class="order-penalty-form form-card">
               <label class="check-row">
-                <input name="penalty_enabled" type="checkbox">
+                <input name="penalty_enabled" type="checkbox" disabled>
                 <span>Chiqib ketish jarimasini yoqish</span>
               </label>
               <label class="field"><span>Jarima (%)</span>
-                <input name="penalty_percent" type="number" min="100" max="500" value="120" step="1" required>
+                <input name="penalty_percent" type="number" min="100" max="120" value="120" step="1" required disabled>
               </label>
               <label class="field"><span>Qaytarilgan UPcoin</span>
-                <select name="penalty_destination">
+                <select name="penalty_destination" disabled>
                   <option value="extend">Buyurtmani kengaytirish</option>
                   <option value="owner">Mening balansimga qaytarish</option>
                 </select>
               </label>
-              <button class="secondary-button" type="submit">Jarima sozlamalarini saqlash</button>
+              <p class="form-hint" data-penalty-premium-note>Jarima sozlamasini Prime yoki Prime Plus a’zolari ishlata oladi. 30 daqiqa ichida qayta obuna bo‘lmasa, belgilangan UPcoin jarimasi olinadi.</p>
+              <button class="secondary-button" type="submit" disabled>Jarima sozlamalarini saqlash</button>
               <button class="secondary-button" type="button" data-check-memberships>Obunalarni qayta tekshirish</button>
               <div class="form-message" aria-live="polite"></div>
             </form>
@@ -541,14 +543,20 @@ function renderProfile() {
       </div>
       <p class="form-hint">Taklif havolasini olish uchun botdagi “Do‘st taklif qilish” tugmasini yoki /referral buyrug‘ini bosing. Referral mukofoti do‘stingiz birinchi buyurtmasini yaratganda beriladi.</p>
     </section>
+    <form class="website-registration-claim form-card">
+      <h3>Sayt ro‘yxatdan o‘tish bonusi</h3>
+      <p class="form-hint">Sayt akkauntingiz ro‘yxatdan o‘tganini tekshirib, bir martalik UPcoin bonusini oling.</p>
+      <button class="secondary-button" type="submit">Ro‘yxatdan o‘tishni tekshirish</button>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
     <section class="premium-section">
       <h2>Premium</h2>
-      ${premiumData.membership ? `<div class="total-box">Faol tarif: <strong>${escapeHtml(premiumData.membership.name)}</strong> · ${escapeHtml(formatTashkent(premiumData.membership.expires_at))} gacha · kuniga ${Number(premiumData.membership.daily_upcoins)} UPcoin</div>` : ""}
+      ${premiumData.membership ? `<div class="total-box">Faol tarif: <strong>${escapeHtml(premiumData.membership.name)}</strong> · ${escapeHtml(formatTashkent(premiumData.membership.expires_at))} gacha · kuniga ${Number(premiumData.membership.daily_upcoins_min)}–${Number(premiumData.membership.daily_upcoins_max)} UPcoin</div>` : ""}
       ${premiumData.pending_request ? `<div class="total-box">Premium to‘lov so‘rovingiz tasdiqlanishi kutilmoqda.</div>` : ""}
       ${(premiumData.plans || []).map(plan => `
         <article class="profile-card premium-plan-card">
           <h3>${escapeHtml(plan.name)}</h3>
-          <p>${Number(plan.duration_days)} kun · kuniga ${Number(plan.daily_upcoins)} UPcoin</p>
+          <p>${Number(plan.duration_days)} kun · kuniga ${Number(plan.daily_upcoins_min)}–${Number(plan.daily_upcoins_max)} UPcoin</p>
           <p>Referral: sizga ${Number(plan.referrer_upcoins)} UPcoin, do‘stingizga ${Number(plan.invitee_upcoins)} UPcoin · birinchi buyurtmaga ${Number(plan.first_order_discount_percent)}% chegirma</p>
           <div class="profile-row"><span>Stars</span><strong>${Number(plan.stars_price) || "Mavjud emas"}</strong></div>
           <div class="profile-row"><span>UZS</span><strong>${Number(plan.uzs_price) || "Mavjud emas"}</strong></div>
@@ -811,7 +819,7 @@ function renderContestForm(contest = null) {
         <label class="field"><span>Mukofot turi</span>
           <select name="common_reward_type">
             <option value="upcoins" ${commonRewardType === "upcoins" ? "selected" : ""}>UPcoin</option>
-            <option value="gift" ${commonRewardType === "gift" ? "selected" : ""}>Maxsus sovg‘a</option>
+            <option value="gift" ${commonRewardType === "gift" ? "selected" : ""}>Maxsus xabar / promokod</option>
           </select>
         </label>
         <label class="field contest-common-amount" ${commonRewardType === "upcoins" ? "" : "hidden"}>
@@ -819,13 +827,13 @@ function renderContestForm(contest = null) {
           <input name="common_reward_upcoins" type="number" min="0" step="1" value="${Number(contest?.common_reward_upcoins || 0)}">
         </label>
         <label class="field contest-common-description" ${commonRewardType === "gift" ? "" : "hidden"}>
-          <span>Sovg‘a tavsifi</span>
+          <span>G‘olibga maxsus xabar (masalan, PROMOKOD)</span>
           <input name="common_reward_description" maxlength="200" value="${escapeHtml(contest?.common_reward_description || "")}">
         </label>
       </div>
       <label class="field contest-place-prizes" ${rewardMode === "per_place" ? "" : "hidden"}>
-        <span>Har bir o‘rin uchun mukofot: har qatorda UPcoin miqdori yoki gift:tavsif yozing</span>
-        <textarea name="prize_lines" rows="4" placeholder="100&#10;gift:Maxsus sovg‘a">${escapeHtml(prizeLines)}</textarea>
+        <span>Har bir o‘rin uchun mukofot: har qatorda UPcoin miqdori yoki gift:xabar yozing</span>
+        <textarea name="prize_lines" rows="4" placeholder="100&#10;gift:PROMOKOD">${escapeHtml(prizeLines)}</textarea>
       </label>
       <div class="form-actions">
         <button class="primary-button" type="submit">${contest ? "O‘zgarishlarni saqlash" : "Konkurs yaratish"}</button>
@@ -1316,6 +1324,14 @@ function renderAdminRewards() {
         ].map(([name, label]) => `
           <label class="field"><span>${label} (0 = o‘chirilgan)</span><input name="${name}" type="number" min="0" step="1" value="${Number(settings[name] || 0)}" required></label>
         `).join("")}
+        <h3>Tashqi ro‘yxatdan o‘tish bonuslari</h3>
+        <label class="field"><span>Boshqa botda ro‘yxatdan o‘tganda UPcoin</span><input name="partner_bot_registration_upcoins" type="number" min="0" step="1" value="${Number(settings.partner_bot_registration_upcoins || 0)}" required></label>
+        <p class="form-hint">${adminRewards.partner_bot_webhook_configured
+          ? "Boshqa bot imzolangan callback orqali ulanadi. HMAC siri Worker secret sifatida sozlangan."
+          : "Callback ulanmagan. Worker’da PARTNER_BOT_WEBHOOK_SECRET secretini sozlang; sirni Mini App yoki chatga kiritmang."}</p>
+        <label class="field"><span>Saytda ro‘yxatdan o‘tganda UPcoin</span><input name="website_registration_upcoins" type="number" min="0" step="1" value="${Number(settings.website_registration_upcoins || 0)}" required></label>
+        <label class="field"><span>Sayt ro‘yxatdan o‘tish API URL’i (GET ?telegram_id=...)</span><input name="website_registration_api_url" type="url" inputmode="url" placeholder="https://example.com/api/telegram-registration" value="${escapeHtml(settings.website_registration_api_url || "")}"></label>
+        <p class="form-hint">Javob JSON shaklida {"registered":true} bo‘lishi kerak. API HTTPS va ochiq server domenida joylashgan bo‘lsin. API tokeni kerak bo‘lsa, WEBSITE_REGISTRATION_API_TOKEN sifatida Worker secret qilib sozlang.</p>
         <button class="primary-button" type="submit">Bonus sozlamalarini saqlash</button>
         <div class="form-message" aria-live="polite"></div>
       </form>
@@ -1348,7 +1364,8 @@ function renderPremiumPlanForm(plan = null) {
       <h3>${plan ? "Premium tarifini tahrirlash" : "Yangi Premium tarifi"}</h3>
       <label class="field"><span>Premium nomi</span><input name="name" maxlength="80" value="${escapeHtml(plan?.name || "")}" required></label>
       ${field("duration_days", "Amal qilish muddati (kun)", 1)}
-      ${field("daily_upcoins", "Har kungi UPcoin bonusi")}
+      ${field("daily_upcoins_min", "Kunlik UPcoin bonusi — eng kami")}
+      ${field("daily_upcoins_max", "Kunlik UPcoin bonusi — eng ko‘pi")}
       ${field("referrer_upcoins", "Premium user referral qilganda o‘zi oladigan UPcoin")}
       ${field("invitee_upcoins", "Taklif qilingan user oladigan UPcoin")}
       ${field("stars_price", "Stars narxi")}
@@ -1538,7 +1555,7 @@ function renderAdminCards() {
         <h3>${escapeHtml(card.cardholder)}</h3>
         <span class="status-pill">${escapeHtml(card.currency)} · ${card.active ? "Faol" : "O‘chiq"}</span>
       </div>
-      <p>${escapeHtml(card.card_number)}</p>
+      <p class="card-number">${escapeHtml(formatCardNumber(card.card_number))}</p>
       <button class="secondary-button" type="button" data-toggle-card="${Number(card.id)}" data-active="${card.active ? "1" : "0"}">
         ${card.active ? "O‘chirish" : "Faollashtirish"}
       </button>
@@ -1550,7 +1567,7 @@ function renderAdminCards() {
       ${adminSectionNav("cards")}
       ${adminPageHeader("Admin kartalari", "Karta raqami, egasi va qabul qilinadigan valyutani belgilang.") }
       <form class="admin-card-form form-card">
-        <label class="field"><span>Karta raqami</span><input name="card_number" inputmode="numeric" maxlength="32" required></label>
+        <label class="field"><span>Karta raqami (12–19 raqam)</span><input name="card_number" type="text" inputmode="numeric" maxlength="23" autocomplete="cc-number" required></label>
         <label class="field"><span>Karta egasi</span><input name="cardholder" maxlength="100" required></label>
         <label class="field"><span>To‘lov usuli</span>
           <select name="currency"><option value="UZS">UZS</option><option value="USD">USD</option></select>
@@ -1866,6 +1883,7 @@ function render() {
   bindEventForms();
   bindPromoForms();
   bindProfileForms();
+  bindWebsiteRegistrationClaim();
   bindQuizForms();
   bindContestJoin();
   bindContestForms();
@@ -2088,7 +2106,10 @@ function bindAdminForms() {
     });
   });
 
-  page.querySelector(".admin-card-form")?.addEventListener("submit", async event => {
+  const adminCardForm = page.querySelector(".admin-card-form");
+  const adminCardNumber = adminCardForm?.elements.card_number;
+  adminCardNumber?.addEventListener("input", () => formatCardNumberInput(adminCardNumber));
+  adminCardForm?.addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget;
     const message = form.querySelector(".form-message");
@@ -2491,7 +2512,12 @@ function bindRewardAndPremiumForms() {
       const body = Object.fromEntries(
         [...settingsForm.elements]
           .filter(element => element.name)
-          .map(element => [element.name, Number(element.value)]),
+          .map(element => [
+            element.name,
+            element.name === "website_registration_api_url"
+              ? element.value.trim()
+              : Number(element.value),
+          ]),
       );
       try {
         await api("/api/admin/me/rewards", { method: "PUT", body: JSON.stringify(body) });
@@ -2558,7 +2584,8 @@ function bindRewardAndPremiumForms() {
       const body = {
         name: form.elements.name.value,
         duration_days: Number(form.elements.duration_days.value),
-        daily_upcoins: Number(form.elements.daily_upcoins.value),
+        daily_upcoins_min: Number(form.elements.daily_upcoins_min.value),
+        daily_upcoins_max: Number(form.elements.daily_upcoins_max.value),
         referrer_upcoins: Number(form.elements.referrer_upcoins.value),
         invitee_upcoins: Number(form.elements.invitee_upcoins.value),
         stars_price: Number(form.elements.stars_price.value),
@@ -3039,6 +3066,36 @@ function bindProfileForms() {
   });
 }
 
+function bindWebsiteRegistrationClaim() {
+  const form = page.querySelector(".website-registration-claim");
+  if (!form) return;
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const result = await api("/api/me/integrations/website/claim", {
+        method: "POST",
+        body: "{}",
+      });
+      message.className = "form-message";
+      message.textContent = result.credited
+        ? `${result.amount} UPcoin hisobingizga qo‘shildi.`
+        : result.reward_disabled
+          ? "Sayt bonusi hozircha admin tomonidan yoqilmagan."
+          : "Sayt bonusi allaqachon olingan.";
+      if (result.credited) await loadData();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
 function bindQuizForms() {
   page.querySelectorAll(".quiz-play-form").forEach(form => {
     form.addEventListener("submit", async event => {
@@ -3444,8 +3501,25 @@ function bindOrderDetails() {
         const extendForm = card.querySelector(".order-extend-form");
         const penaltyForm = card.querySelector(".order-penalty-form");
         if (penaltyForm) {
+          const canConfigurePenalty = Boolean(data.order.can_configure_penalty);
+          const canDisableExistingPenalty =
+            !canConfigurePenalty && Boolean(data.order.penalty_enabled);
+          penaltyForm.elements.penalty_enabled.disabled =
+            !canConfigurePenalty && !canDisableExistingPenalty;
+          penaltyForm.elements.penalty_percent.disabled = !canConfigurePenalty;
+          penaltyForm.elements.penalty_destination.disabled = !canConfigurePenalty;
+          penaltyForm.querySelector('button[type="submit"]').disabled =
+            !canConfigurePenalty && !canDisableExistingPenalty;
+          penaltyForm.elements.penalty_percent.max = "120";
+          penaltyForm.querySelector("[data-penalty-premium-note]").textContent =
+            canConfigurePenalty
+              ? "Siz Prime yoki Prime Plus a’zosisiz. Jarima 100–120% oralig‘ida; 30 daqiqa ichida qayta obuna bo‘lmasa qo‘llanadi."
+              : "Jarimani faqat faol Prime yoki Prime Plus a’zolari yoqa oladi. Avval yoqilgan jarimani o‘chirishingiz va obunalarni tekshirishingiz mumkin.";
           penaltyForm.elements.penalty_enabled.checked = Boolean(data.order.penalty_enabled);
-          penaltyForm.elements.penalty_percent.value = data.order.penalty_percent || 120;
+          penaltyForm.elements.penalty_percent.value = Math.min(
+            Number(data.order.penalty_percent) || 120,
+            120,
+          );
           penaltyForm.elements.penalty_destination.value =
             data.order.penalty_destination || "extend";
         }
@@ -3577,7 +3651,7 @@ function bindTopupForm() {
     fiatDetails.hidden = !isFiat;
     cardsContainer.innerHTML = cards.map(card => `
       <div class="topup-card">
-        <strong>${escapeHtml(card.card_number)}</strong>
+        <strong class="card-number">${escapeHtml(formatCardNumber(card.card_number))}</strong>
         <span>${escapeHtml(card.cardholder)} · ${escapeHtml(card.currency)}</span>
       </div>
     `).join("") || `<p class="form-hint">Bu usul uchun faol karta sozlanmagan.</p>`;

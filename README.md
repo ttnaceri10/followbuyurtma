@@ -103,6 +103,75 @@ Profil sahifasida promokod ishlatish, boshqa faol foydalanuvchiga UPcoin yuboris
 
 Mini App headeridagi username va balans/`+` tugmasi UPcoin xarid sahifasini ochadi. Stars orqali to'lov Telegram invoice bilan ishlaydi; UZS va USD so'rovlari admin tasdig'idan keyin balansga yoziladi. Bir foydalanuvchida bir vaqtda faqat bitta kutilayotgan karta-to'lov so'rovi bo'lishi mumkin. UZS boshlang'ich tarifi 1 UPcoin uchun 100 UZS; Stars va USD xaridi admin tegishli tarifni noldan yuqori qiymatga o'rnatmaguncha o'chirilgan. USD tariflari sentda kiritiladi. Admin panelidagi **Admin kartalari**, **UPcoin narxi** va **To'lovlar** bo'limlari kartalar, tariflar va karta so'rovlarini boshqaradi; admin botiga ham tasdiqlash/rad etish tugmalari yuboriladi. Bosh sahifa va Profil sahifasining pastida `© 2026 FollowBuyurtma. UPDATE Inc.` footer'i ko'rsatiladi. Buyurtmalar sahifasida o'z faol buyurtmalari va obuna bo'lish mumkin bo'lgan buyurtmalar alohida ko'rinishlarda beriladi.
 
+`0019_premium_daily_ranges.sql` migratsiyasidan so'ng ilk Premium sahifa ochilganda standart tariflar idempotent qo'shiladi. Har bir tarif 30 kun amal qiladi; kunlik bonus ko'rsatilgan oraliqdan tasodifiy belgilanadi va chegirma tarif davridagi birinchi buyurtmada qo'llanadi:
+
+| Tarif | Stars | UZS | USD | Kunlik UPcoin | Chegirma |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Standart | 50 | 13 000 | $1 | 1–5 | 30% |
+| Pro | 100 | 25 000 | $2 | 6–10 | 50% |
+| Prime | 200 | 45 000 | $4 | 20–24 | 60% |
+| Prime Plus | 500 | 85 000 | $7 | 45–50 | 80% |
+
+Standart Premium referral mukofotlari 0 UPcoin; admin ularni Premium sozlamalarida belgilashi mumkin.
+
+Prime yoki Prime Plus faol a'zosi o'z buyurtmasidagi chiqib ketish jarimasini yoqishi mumkin va 100–120% oralig'ida belgilaydi. Bu foiz obuna uchun olingan UPcoin'dan hisoblanadi; 30 daqiqalik qayta obuna kutishi va qaytarilgan mablag' yo'nalishini buyurtma egasi tanlashi o'zgarishsiz qoladi. API Premium darajasini har sozlashda tekshiradi.
+
+## Tashqi ro'yxatdan o'tish bonuslari
+
+Admin **Bonus va chegirmalar** bo'limida boshqa bot va sayt uchun UPcoin miqdorini alohida belgilaydi. Har bir integratsiya bo'yicha bitta Telegram ID'ga bonus faqat bir marta beriladi. Sayt bonusi Profil'dagi tekshiruv tugmasi orqali olinadi; sozlangan sayt API'iga `GET ?telegram_id=<id>` yuboriladi va javob `{ "registered": true }` bo'lsa bonus yoziladi. API HTTPS ommaviy domenida bo'lishi shart; kerakli bearer token `WEBSITE_REGISTRATION_API_TOKEN` Worker secret'ida saqlanadi, ma'lumotlar bazasi yoki UI'da emas.
+
+Telegram Bot API boshqa botga `/start` bosgan foydalanuvchilar ro'yxatini bot tokeni orqali ko'rsatmaydi. Shuning uchun boshqa bot o'zining `/start` handler'ida FollowBuyurtma'ga imzolangan callback yuborishi kerak. Hech qachon bot tokenini FollowBuyurtma'ga yubormang yoki D1'ga saqlamang. Har ikkala backend uchun tasodifiy, faqat shu integratsiyaga tegishli HMAC sirini yarating va Cloudflare Worker'ga maxfiy qiymat sifatida kiriting:
+
+```powershell
+npx wrangler secret put PARTNER_BOT_WEBHOOK_SECRET
+npx wrangler secret put WEBSITE_REGISTRATION_API_TOKEN
+```
+
+`WEBSITE_REGISTRATION_API_TOKEN` faqat sayt API bearer token talab qilsa kerak. Partner bot ro'yxatdan o'tish hodisasida quyidagi so'rovni yuboradi:
+
+```text
+POST https://follow-buyurtma.updateinc.workers.dev/api/integrations/partner-bot/registered
+X-Partner-Timestamp: <Unix timestamp in seconds>
+X-Partner-Signature: <hex HMAC-SHA256(secret, timestamp + "." + exact_raw_JSON_body)>
+Content-Type: application/json
+
+{"event":"registered","telegram_id":123456789,"username":"example","first_name":"Example"}
+```
+
+Imzo 5 daqiqa ichida bo'lishi kerak. Worker imzoni constant-time taqqoslaydi, callbackni D1'da idempotent qayd etadi va sozlangan bonusni bir marta beradi. Tashqi bot backend'ida shu sirni environment secret sifatida saqlang; frontend, Telegram chat yoki loglarga chiqarmang.
+
+Partner bot Python backend'i uchun so'rovni shu tarzda imzolash mumkin:
+
+```python
+import hashlib
+import hmac
+import json
+import os
+import time
+
+body = json.dumps({
+    "event": "registered",
+    "telegram_id": user.id,
+    "username": user.username,
+    "first_name": user.first_name,
+}, separators=(",", ":"), ensure_ascii=False)
+timestamp = str(int(time.time()))
+signature = hmac.new(
+    os.environ["PARTNER_BOT_WEBHOOK_SECRET"].encode(),
+    f"{timestamp}.{body}".encode(),
+    hashlib.sha256,
+).hexdigest()
+await http_client.post(
+    "https://follow-buyurtma.updateinc.workers.dev/api/integrations/partner-bot/registered",
+    content=body,
+    headers={
+        "Content-Type": "application/json",
+        "X-Partner-Timestamp": timestamp,
+        "X-Partner-Signature": signature,
+    },
+)
+```
+
 Foydalanuvchilar bo'limi nickname, username, ichki ID, Telegram ID, role, status va balansni jadvalda ko'rsatadi. Tadbirga JPG/PNG/WebP rasmni qurilmadan tanlash, sudrab tashlash yoki fokuslangan uploaderga Ctrl+V bilan joylash mumkin; rasm 256 KB gacha siqiladi. Yangi user til tanlagach, bot majburiy kanallarni va obunani tekshiruvchi inline tugmani ko'rsatadi.
 
 Konkursda belgilangan barcha kanal va guruhlarga obuna bo'lish shart; Worker Telegram orqali a'zolikni tekshiradi. Admin g'oliblar sonini tanlaydi, g'oliblar qatnashchilar orasidan tasodifiy aniqlanadi. Konkurs belgilangan sana-vaqtda (daqiqalik cron tekshiradi), qatnashchilar soni limitga yetganda yoki admin qo'lda tugatganda yakunlanadi; g'oliblar Mini App'da ko'rsatiladi. Promokod uchun jami foydalanish limiti (bo'sh qoldirilsa cheksiz) va amal qilish muddati belgilanadi; muddati o'tgan yoki limiti tugagan kodni ishlatib bo'lmaydi.
@@ -115,7 +184,7 @@ D1 sxemasini yangilash migratsiyalar orqali bajariladi:
 npx wrangler d1 migrations apply follow-buyurtma-db --remote
 ```
 
-Buyurtmani kengaytirish, chiqib ketish jarimasi, Telegram username ro'yxati, e'lonlar navbati, UPcoin top-up, konkurs g'oliblari va promokod limit/muddatini yoqish uchun `0012`–`0017` migratsiyalari ham remote D1'ga qo'llanadi.
+Buyurtmani kengaytirish, chiqib ketish jarimasi, Telegram username ro'yxati, e'lonlar navbati, UPcoin top-up, konkurs sovrinlari, promokod limit/muddati, Premium kunlik bonus oralig'i hamda tashqi ro'yxatdan o'tish bonuslarini yoqish uchun `0012`–`0020` migratsiyalari remote D1'ga qo'llanadi.
 
 ## Testlar
 

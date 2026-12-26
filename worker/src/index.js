@@ -1,5 +1,112 @@
 import { parseEventImageData } from "./event_images.js";
 
+export const DEFAULT_PREMIUM_PLANS = [
+  {
+    id: "00000000-0000-4000-8000-000000000001",
+    name: "Standart",
+    duration_days: 30,
+    daily_upcoins_min: 1,
+    daily_upcoins_max: 5,
+    stars_price: 50,
+    uzs_price: 13_000,
+    usd_price_minor: 100,
+    first_order_discount_percent: 30,
+    referrer_upcoins: 0,
+    invitee_upcoins: 0,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000002",
+    name: "Pro",
+    duration_days: 30,
+    daily_upcoins_min: 6,
+    daily_upcoins_max: 10,
+    stars_price: 100,
+    uzs_price: 25_000,
+    usd_price_minor: 200,
+    first_order_discount_percent: 50,
+    referrer_upcoins: 0,
+    invitee_upcoins: 0,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000003",
+    name: "Prime",
+    duration_days: 30,
+    daily_upcoins_min: 20,
+    daily_upcoins_max: 24,
+    stars_price: 200,
+    uzs_price: 45_000,
+    usd_price_minor: 400,
+    first_order_discount_percent: 60,
+    referrer_upcoins: 0,
+    invitee_upcoins: 0,
+  },
+  {
+    id: "00000000-0000-4000-8000-000000000004",
+    name: "Prime Plus",
+    duration_days: 30,
+    daily_upcoins_min: 45,
+    daily_upcoins_max: 50,
+    stars_price: 500,
+    uzs_price: 85_000,
+    usd_price_minor: 700,
+    first_order_discount_percent: 80,
+    referrer_upcoins: 0,
+    invitee_upcoins: 0,
+  },
+];
+
+export async function ensureDefaultPremiumPlans(db, createdBy) {
+  const existing = await db.prepare(`
+    SELECT id FROM premium_plans
+    WHERE id IN (?, ?, ?, ?)
+  `).bind(...DEFAULT_PREMIUM_PLANS.map(plan => plan.id)).all();
+  const existingIds = new Set(existing.results.map(plan => plan.id));
+  const statements = DEFAULT_PREMIUM_PLANS
+    .filter(plan => !existingIds.has(plan.id))
+    .map(plan => db.prepare(`
+      INSERT OR IGNORE INTO premium_plans
+        (id, name, duration_days, daily_upcoins, daily_upcoins_min,
+         daily_upcoins_max, referrer_upcoins, invitee_upcoins, stars_price,
+         uzs_price, usd_price_minor, first_order_discount_percent, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      plan.id,
+      plan.name,
+      plan.duration_days,
+      plan.daily_upcoins_min,
+      plan.daily_upcoins_min,
+      plan.daily_upcoins_max,
+      plan.referrer_upcoins,
+      plan.invitee_upcoins,
+      plan.stars_price,
+      plan.uzs_price,
+      plan.usd_price_minor,
+      plan.first_order_discount_percent,
+      createdBy,
+    ));
+  if (statements.length) await db.batch(statements);
+}
+
+export function randomPremiumDailyReward(minimum, maximum, random = Math.random) {
+  if (!Number.isSafeInteger(minimum) || minimum < 0 ||
+      !Number.isSafeInteger(maximum) || maximum < minimum) {
+    throw new RangeError("Premium daily reward range is invalid");
+  }
+  const sample = random();
+  if (!Number.isFinite(sample) || sample < 0 || sample >= 1) {
+    throw new RangeError("Random sample must be in the range [0, 1)");
+  }
+  return minimum + Math.floor(sample * (maximum - minimum + 1));
+}
+
+function premiumDailyRange(input) {
+  const legacyAmount = input?.daily_upcoins;
+  return {
+    daily_upcoins_min: Number(input?.daily_upcoins_min ?? legacyAmount),
+    daily_upcoins_max: Number(input?.daily_upcoins_max ?? legacyAmount),
+  };
+}
+
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "Content-Type, X-Telegram-Init-Data, X-API-Secret",
@@ -185,7 +292,148 @@ const REWARD_SETTING_DEFAULTS = {
   periodic_weekly_upcoins: 0,
   periodic_monthly_upcoins: 0,
   periodic_yearly_upcoins: 0,
+  partner_bot_registration_upcoins: 0,
+  website_registration_upcoins: 0,
 };
+
+export async function verifyPartnerBotSignature(
+  rawBody,
+  timestamp,
+  signature,
+  secret,
+  nowMs = Date.now(),
+) {
+  const timestampSeconds = Number(timestamp);
+  if (!secret || !Number.isSafeInteger(timestampSeconds) ||
+      Math.abs(Math.floor(nowMs / 1000) - timestampSeconds) > 300 ||
+      !/^[a-f0-9]{64}$/i.test(signature || "")) return false;
+  const expected = hex(await hmacSha256(
+    new TextEncoder().encode(secret),
+    `${timestamp}.${rawBody}`,
+  ));
+  return constantTimeEqual(expected, signature.toLowerCase());
+}
+
+export function normalizeWebsiteRegistrationApiUrl(value) {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return "";
+  let url;
+  try {
+    url = new URL(raw);
+  } catch {
+    throw new TypeError("Sayt API URL noto'g'ri");
+  }
+  const hostname = url.hostname.toLowerCase();
+  if (url.protocol !== "https:" || url.username || url.password ||
+      (url.port && url.port !== "443") || url.hash ||
+      !hostname.includes(".") || hostname.includes(":") ||
+      /^\d{1,3}(?:\.\d{1,3}){3}$/.test(hostname) ||
+      ["localhost", "local", "internal", "test", "invalid"].some(suffix =>
+        hostname === suffix || hostname.endsWith(`.${suffix}`))) {
+    throw new TypeError("Sayt API URL ochiq HTTPS manzil bo'lishi kerak");
+  }
+  return url.toString();
+}
+
+async function readLimitedBodyText(stream, limit) {
+  if (!stream) return "";
+  const reader = stream.getReader();
+  const chunks = [];
+  let length = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    length += value.byteLength;
+    if (length > limit) {
+      await reader.cancel();
+      throw new RangeError("Request body is too large");
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(bytes);
+}
+
+async function grantIntegrationReward(db, telegramId, integration, amount) {
+  if (amount <= 0) {
+    return {
+      credited: false,
+      already_claimed: false,
+      reward_disabled: true,
+      amount: 0,
+    };
+  }
+  const now = new Date().toISOString();
+  const reference = `integration:${integration}:${telegramId}`;
+  const results = await db.batch([
+    db.prepare(`
+      INSERT OR IGNORE INTO integration_reward_claims
+        (integration, telegram_id, amount)
+      SELECT ?, ?, ?
+      WHERE EXISTS (
+        SELECT 1 FROM users WHERE telegram_id=? AND status='active'
+      )
+    `).bind(integration, telegramId, amount, telegramId),
+    db.prepare(`
+      UPDATE wallets SET balance=balance+?, updated_at=?
+      WHERE telegram_id=? AND changes()=1
+    `).bind(amount, now, telegramId),
+    db.prepare(`
+      INSERT INTO transactions (telegram_id, amount, type, reference)
+      SELECT ?, ?, 'integration_reward', ? WHERE changes()=1
+    `).bind(telegramId, amount, reference),
+  ]);
+  if (results[0].meta.changes !== 1) {
+    const existing = await db.prepare(`
+      SELECT 1 FROM integration_reward_claims
+      WHERE integration=? AND telegram_id=?
+    `).bind(integration, telegramId).first();
+    return { credited: false, already_claimed: Boolean(existing), amount: 0 };
+  }
+  if (results[1].meta.changes !== 1 || results[2].meta.changes !== 1) {
+    throw new Error("Integration reward could not be credited atomically");
+  }
+  return { credited: true, already_claimed: false, amount };
+}
+
+async function checkWebsiteRegistration(url, telegramId, env) {
+  const endpoint = new URL(url);
+  endpoint.searchParams.set("telegram_id", String(telegramId));
+  const headers = new Headers({ Accept: "application/json" });
+  if (env.WEBSITE_REGISTRATION_API_TOKEN) {
+    headers.set("Authorization", `Bearer ${env.WEBSITE_REGISTRATION_API_TOKEN}`);
+  }
+  const response = await fetch(endpoint, {
+    method: "GET",
+    headers,
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok || response.status >= 300) {
+    throw new Error(`Website registration API returned ${response.status}`);
+  }
+  let text;
+  try {
+    text = await readLimitedBodyText(response.body, 4096);
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new Error("Website registration API response is too large");
+    }
+    throw error;
+  }
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new Error("Website registration API did not return JSON");
+  }
+  return body?.registered === true;
+}
 
 async function getRewardSettings(db) {
   const result = await db.prepare(`
@@ -1219,6 +1467,22 @@ function randomReferralBonus(minimum, maximum) {
   return minimum + (value % range);
 }
 
+async function canConfigureOrderPenalty(db, telegramId, now = new Date().toISOString()) {
+  const membership = await db.prepare(`
+    SELECT plan.id, plan.name
+    FROM premium_memberships membership
+    JOIN premium_plans plan ON plan.id=membership.plan_id
+    WHERE membership.telegram_id=? AND membership.status='active'
+      AND membership.starts_at<=? AND membership.expires_at>?
+    ORDER BY membership.expires_at DESC LIMIT 1
+  `).bind(telegramId, now, now).first();
+  return [
+    "00000000-0000-4000-8000-000000000003",
+    "00000000-0000-4000-8000-000000000004",
+  ].includes(membership?.id) ||
+    ["prime", "prime plus"].includes(String(membership?.name || "").toLowerCase());
+}
+
 function referralRewardStatements(db, referredId, orderPublicId, inviteeReward, referrerReward, now) {
   const referrerReference = `referral:${orderPublicId}:referrer`;
   const inviteeReference = `referral:${orderPublicId}:invitee`;
@@ -1703,6 +1967,98 @@ async function handleRequest(request, env) {
 
   if (path === "/" || path === "/health") {
     return json({ ok: true, backend: "cloudflare-d1" });
+  }
+
+  if (path === "/api/integrations/partner-bot/registered") {
+    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+    if (!env.PARTNER_BOT_WEBHOOK_SECRET) {
+      return json({ error: "Partner bot integration is not configured" }, 503);
+    }
+    let rawBody;
+    try {
+      const contentLength = Number(request.headers.get("Content-Length"));
+      if (Number.isFinite(contentLength) && contentLength > 16_384) {
+        return json({ error: "Request body is too large" }, 413);
+      }
+      rawBody = await readLimitedBodyText(request.body, 16_384);
+    } catch (error) {
+      if (error instanceof RangeError) return json({ error: error.message }, 413);
+      throw error;
+    }
+    const timestamp = request.headers.get("X-Partner-Timestamp") || "";
+    const signature = request.headers.get("X-Partner-Signature") || "";
+    if (!await verifyPartnerBotSignature(
+      rawBody,
+      timestamp,
+      signature,
+      env.PARTNER_BOT_WEBHOOK_SECRET,
+    )) {
+      return json({ error: "Invalid partner bot signature" }, 401);
+    }
+    let body;
+    try {
+      body = JSON.parse(rawBody);
+    } catch {
+      return json({ error: "Request must contain valid JSON" }, 400);
+    }
+    const telegramId = Number(body?.telegram_id);
+    if (body?.event !== "registered" || !Number.isSafeInteger(telegramId) || telegramId < 1 ||
+        (body?.username != null &&
+          (typeof body.username !== "string" || body.username.length > 32)) ||
+        (body?.first_name != null &&
+          (typeof body.first_name !== "string" || body.first_name.length > 64))) {
+      return json({ error: "Registration event data is invalid" }, 400);
+    }
+    try {
+      await ensureUser(db, {
+        id: telegramId,
+        username: body.username || null,
+        first_name: body.first_name || null,
+      });
+      const settings = await getRewardSettings(db);
+      const result = await grantIntegrationReward(
+        db,
+        telegramId,
+        "partner_bot",
+        settings.partner_bot_registration_upcoins,
+      );
+      if (result.credited) await notifyRealtimeUser(env, telegramId);
+      return json({ ok: true, ...result });
+    } catch (error) {
+      console.error("Partner bot registration reward failed", error);
+      return json({ error: "Partner bot registration could not be processed" }, 500);
+    }
+  }
+
+  if (path === "/api/me/integrations/website/claim" && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    try {
+      const settings = await getRewardSettings(db);
+      const urlRow = await db.prepare(
+        "SELECT value FROM settings WHERE key='website_registration_api_url'",
+      ).first();
+      const apiUrl = normalizeWebsiteRegistrationApiUrl(urlRow?.value || "");
+      if (!apiUrl) return json({ error: "Sayt ro'yxatdan o'tish API manzili sozlanmagan" }, 503);
+      if (!await checkWebsiteRegistration(apiUrl, user.id, env)) {
+        return json({ error: "Saytda ro'yxatdan o'tganlik tasdiqlanmadi" }, 403);
+      }
+      const result = await grantIntegrationReward(
+        db,
+        user.id,
+        "website",
+        settings.website_registration_upcoins,
+      );
+      if (result.credited) await notifyRealtimeUser(env, user.id);
+      return json({ ok: true, ...result });
+    } catch (error) {
+      console.error("Website registration reward check failed", error);
+      return json({ error: "Saytda ro'yxatdan o'tishni tekshirib bo'lmadi" }, 502);
+    }
   }
 
   if (path === "/api/me/realtime-ticket" && request.method === "POST") {
@@ -3004,15 +3360,25 @@ async function handleRequest(request, env) {
       return json({ error: error.message }, error.status || 401);
     }
     try {
+      await ensureDefaultPremiumPlans(db, user.id);
       const [plans, membership, pendingRequest] = await Promise.all([
         db.prepare(`
-          SELECT id, name, duration_days, daily_upcoins, referrer_upcoins,
+          SELECT id, name, duration_days, daily_upcoins, daily_upcoins_min, daily_upcoins_max,
+                 referrer_upcoins,
                  invitee_upcoins, stars_price, uzs_price, usd_price_minor,
                  first_order_discount_percent
-          FROM premium_plans WHERE active=1 ORDER BY created_at DESC
+          FROM premium_plans WHERE active=1
+          ORDER BY CASE id
+            WHEN '00000000-0000-4000-8000-000000000001' THEN 1
+            WHEN '00000000-0000-4000-8000-000000000002' THEN 2
+            WHEN '00000000-0000-4000-8000-000000000003' THEN 3
+            WHEN '00000000-0000-4000-8000-000000000004' THEN 4
+            ELSE 5
+          END, created_at DESC
         `).all(),
         db.prepare(`
-          SELECT membership.expires_at, plan.name, plan.daily_upcoins
+          SELECT membership.expires_at, plan.name, plan.daily_upcoins,
+                 plan.daily_upcoins_min, plan.daily_upcoins_max
           FROM premium_memberships membership
           JOIN premium_plans plan ON plan.id=membership.plan_id
           WHERE membership.telegram_id=? AND membership.expires_at>?
@@ -3370,16 +3736,22 @@ async function handleRequest(request, env) {
     const enabled = body?.penalty_enabled === true;
     const percent = Number(body?.penalty_percent);
     const destination = body?.penalty_destination;
-    if (
-      !Number.isInteger(percent) || percent < 100 || percent > 500 ||
-      !["extend", "owner"].includes(destination)
-    ) {
+    if (!Number.isInteger(percent) || percent < 100 || percent > 500 ||
+        !["extend", "owner"].includes(destination)) {
       return json({ error: "Jarima sozlamalari noto'g'ri" }, 400);
     }
     const order = await db.prepare(
       "SELECT id FROM orders WHERE id = ? AND telegram_id = ?",
     ).bind(orderId, user.id).first();
     if (!order) return json({ error: "Buyurtma topilmadi" }, 404);
+    if (enabled) {
+      if (!await canConfigureOrderPenalty(db, user.id)) {
+        return json({ error: "Jarimani Prime yoki Prime Plus tarifidagi faol a'zolar yoqa oladi" }, 403);
+      }
+      if (percent > 120) {
+        return json({ error: "Prime va Prime Plus uchun jarima 120% dan oshmasligi kerak" }, 400);
+      }
+    }
     await db.prepare(`
       UPDATE orders
       SET penalty_enabled = ?, penalty_percent = ?, penalty_destination = ?
@@ -3605,6 +3977,7 @@ async function handleRequest(request, env) {
         "SELECT * FROM orders WHERE id = ? AND telegram_id = ?",
       ).bind(orderId, user.id).first();
       if (!order) return json({ error: "Buyurtma topilmadi" }, 404);
+      const canManagePenalty = await canConfigureOrderPenalty(db, user.id);
       const subscribers = await db.prepare(`
         SELECT id, telegram_name, telegram_username, telegram_id, joined_at, verified_at
         FROM order_subscribers WHERE order_id = ? ORDER BY id
@@ -3626,6 +3999,7 @@ async function handleRequest(request, env) {
           penalty_enabled: Boolean(order.penalty_enabled),
           penalty_percent: order.penalty_percent,
           penalty_destination: order.penalty_destination,
+          can_configure_penalty: canManagePenalty,
         },
         subscribers: subscribers.results,
       });
@@ -4621,7 +4995,17 @@ async function handleRequest(request, env) {
         getRewardSettings(db),
         db.prepare("SELECT * FROM discount_campaigns ORDER BY created_at DESC").all(),
       ]);
-      return json({ settings, campaigns: campaigns.results });
+      const websiteApiUrl = await db.prepare(
+        "SELECT value FROM settings WHERE key='website_registration_api_url'",
+      ).first();
+      return json({
+        settings: {
+          ...settings,
+          website_registration_api_url: websiteApiUrl?.value || "",
+        },
+        campaigns: campaigns.results,
+        partner_bot_webhook_configured: Boolean(env.PARTNER_BOT_WEBHOOK_SECRET),
+      });
     } catch (error) {
       console.error("Reward settings could not be loaded", error);
       return json({ error: "Mukofot sozlamalarini olib bo'lmadi" }, 500);
@@ -4650,12 +5034,31 @@ async function handleRequest(request, env) {
         values.referral_invitee_max < values.referral_invitee_min) {
       return json({ error: "Taklif qilingan user bonusi oralig'i noto'g'ri" }, 400);
     }
+    let websiteApiUrl;
     try {
-      await db.batch(keys.map(key => db.prepare(`
+      websiteApiUrl = normalizeWebsiteRegistrationApiUrl(
+        input?.website_registration_api_url || "",
+      );
+    } catch (error) {
+      return json({ error: error.message }, 400);
+    }
+    try {
+      await db.batch([
+        ...keys.map(key => db.prepare(`
         INSERT INTO settings (key, value) VALUES (?, ?)
         ON CONFLICT(key) DO UPDATE SET value=excluded.value
-      `).bind(key, String(values[key]))));
-      return json({ settings: values });
+      `).bind(key, String(values[key]))),
+        db.prepare(`
+          INSERT INTO settings (key, value) VALUES ('website_registration_api_url', ?)
+          ON CONFLICT(key) DO UPDATE SET value=excluded.value
+        `).bind(websiteApiUrl),
+      ]);
+      return json({
+        settings: {
+          ...values,
+          website_registration_api_url: websiteApiUrl,
+        },
+      });
     } catch (error) {
       console.error("Reward settings could not be saved", error);
       return json({ error: "Mukofot sozlamalarini saqlab bo'lmadi" }, 500);
@@ -4717,8 +5120,18 @@ async function handleRequest(request, env) {
     const authorization = await requireMiniAppPermission(request, env, db, "premium.manage");
     if (authorization.response) return authorization.response;
     try {
+      await ensureDefaultPremiumPlans(db, authorization.access.user.id);
       const [plans, requests] = await Promise.all([
-        db.prepare("SELECT * FROM premium_plans ORDER BY created_at DESC").all(),
+        db.prepare(`
+          SELECT * FROM premium_plans
+          ORDER BY CASE id
+            WHEN '00000000-0000-4000-8000-000000000001' THEN 1
+            WHEN '00000000-0000-4000-8000-000000000002' THEN 2
+            WHEN '00000000-0000-4000-8000-000000000003' THEN 3
+            WHEN '00000000-0000-4000-8000-000000000004' THEN 4
+            ELSE 5
+          END, created_at DESC
+        `).all(),
         db.prepare(`
           SELECT requests.*, users.username, users.first_name, plans.name AS plan_name
           FROM premium_payment_requests requests
@@ -4746,7 +5159,7 @@ async function handleRequest(request, env) {
     const name = typeof input?.name === "string" ? input.name.trim() : "";
     const numeric = {
       duration_days: Number(input?.duration_days),
-      daily_upcoins: Number(input?.daily_upcoins),
+      ...premiumDailyRange(input),
       referrer_upcoins: Number(input?.referrer_upcoins),
       invitee_upcoins: Number(input?.invitee_upcoins),
       stars_price: Number(input?.stars_price),
@@ -4756,8 +5169,9 @@ async function handleRequest(request, env) {
     };
     if (!name || name.length > 80 ||
         !Number.isSafeInteger(numeric.duration_days) || numeric.duration_days < 1 ||
-        Object.entries(numeric).some(([key, value]) => key !== "duration_days" &&
-          (!Number.isSafeInteger(value) || value < 0)) ||
+        Object.values(numeric).some(value => !Number.isSafeInteger(value) || value < 0) ||
+        numeric.daily_upcoins_max < numeric.daily_upcoins_min ||
+        (numeric.daily_upcoins_min === 0 && numeric.daily_upcoins_max !== 0) ||
         numeric.first_order_discount_percent > 100) {
       return json({ error: "Premium tarif ma'lumotlari noto'g'ri" }, 400);
     }
@@ -4765,15 +5179,16 @@ async function handleRequest(request, env) {
       const id = crypto.randomUUID();
       await db.prepare(`
         INSERT INTO premium_plans
-          (id, name, duration_days, daily_upcoins, referrer_upcoins, invitee_upcoins,
-           stars_price, uzs_price, usd_price_minor, first_order_discount_percent,
-           created_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          (id, name, duration_days, daily_upcoins, daily_upcoins_min,
+           daily_upcoins_max, referrer_upcoins, invitee_upcoins, stars_price,
+           uzs_price, usd_price_minor, first_order_discount_percent, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
-        id, name, numeric.duration_days, numeric.daily_upcoins, numeric.referrer_upcoins,
-        numeric.invitee_upcoins, numeric.stars_price, numeric.uzs_price,
-        numeric.usd_price_minor, numeric.first_order_discount_percent,
-        authorization.access.user.id,
+        id, name, numeric.duration_days, numeric.daily_upcoins_min,
+        numeric.daily_upcoins_min, numeric.daily_upcoins_max,
+        numeric.referrer_upcoins, numeric.invitee_upcoins, numeric.stars_price,
+        numeric.uzs_price, numeric.usd_price_minor,
+        numeric.first_order_discount_percent, authorization.access.user.id,
       ).run();
       return json({ id }, 201);
     } catch (error) {
@@ -4794,25 +5209,38 @@ async function handleRequest(request, env) {
     }
     const name = typeof input?.name === "string" ? input.name.trim() : "";
     const active = input?.active === false ? 0 : 1;
-    const numeric = [
-      Number(input?.duration_days), Number(input?.daily_upcoins),
-      Number(input?.referrer_upcoins), Number(input?.invitee_upcoins),
-      Number(input?.stars_price), Number(input?.uzs_price),
-      Number(input?.usd_price_minor), Number(input?.first_order_discount_percent),
-    ];
-    if (!name || name.length > 80 || !Number.isSafeInteger(numeric[0]) ||
-        numeric[0] < 1 || numeric.slice(1).some(value => !Number.isSafeInteger(value) || value < 0) ||
-        numeric[7] > 100) {
+    const numeric = {
+      duration_days: Number(input?.duration_days),
+      ...premiumDailyRange(input),
+      referrer_upcoins: Number(input?.referrer_upcoins),
+      invitee_upcoins: Number(input?.invitee_upcoins),
+      stars_price: Number(input?.stars_price),
+      uzs_price: Number(input?.uzs_price),
+      usd_price_minor: Number(input?.usd_price_minor),
+      first_order_discount_percent: Number(input?.first_order_discount_percent),
+    };
+    if (!name || name.length > 80 ||
+        Object.values(numeric).some(value => !Number.isSafeInteger(value) || value < 0) ||
+        numeric.duration_days < 1 ||
+        numeric.daily_upcoins_max < numeric.daily_upcoins_min ||
+        (numeric.daily_upcoins_min === 0 && numeric.daily_upcoins_max !== 0) ||
+        numeric.first_order_discount_percent > 100) {
       return json({ error: "Premium tarif ma'lumotlari noto'g'ri" }, 400);
     }
     const result = await db.prepare(`
       UPDATE premium_plans
-      SET name=?, duration_days=?, daily_upcoins=?, referrer_upcoins=?, invitee_upcoins=?,
-          stars_price=?, uzs_price=?, usd_price_minor=?, first_order_discount_percent=?,
+      SET name=?, duration_days=?, daily_upcoins=?, daily_upcoins_min=?,
+          daily_upcoins_max=?, referrer_upcoins=?, invitee_upcoins=?, stars_price=?,
+          uzs_price=?, usd_price_minor=?, first_order_discount_percent=?,
           active=?, updated_at=?
       WHERE id=?
     `).bind(
-      name, ...numeric, active, new Date().toISOString(), premiumPlanMatch[1],
+      name, numeric.duration_days, numeric.daily_upcoins_min,
+      numeric.daily_upcoins_min, numeric.daily_upcoins_max,
+      numeric.referrer_upcoins, numeric.invitee_upcoins, numeric.stars_price,
+      numeric.uzs_price, numeric.usd_price_minor,
+      numeric.first_order_discount_percent, active, new Date().toISOString(),
+      premiumPlanMatch[1],
     ).run();
     return result.meta.changes === 1
       ? json({ ok: true })
@@ -6271,12 +6699,12 @@ export default {
     }
 
     const premiumMembers = await db.prepare(`
-      SELECT membership.telegram_id, plan.daily_upcoins
+      SELECT membership.telegram_id, plan.daily_upcoins_min, plan.daily_upcoins_max
       FROM premium_memberships membership
       JOIN premium_plans plan ON plan.id=membership.plan_id
       JOIN users ON users.telegram_id=membership.telegram_id AND users.status='active'
       WHERE membership.status='active' AND membership.starts_at<=?
-        AND membership.expires_at>? AND plan.daily_upcoins>0
+        AND membership.expires_at>? AND plan.daily_upcoins_max>0
         AND NOT EXISTS (
           SELECT 1 FROM scheduled_coin_rewards reward
           WHERE reward.telegram_id=membership.telegram_id
@@ -6286,6 +6714,10 @@ export default {
     `).bind(now.toISOString(), now.toISOString(), tashkentDate).all();
     for (const member of premiumMembers.results) {
       const reference = `scheduled:premium_daily:${tashkentDate}:${member.telegram_id}`;
+      const amount = randomPremiumDailyReward(
+        Number(member.daily_upcoins_min),
+        Number(member.daily_upcoins_max),
+      );
       const rewardResults = await db.batch([
         db.prepare("INSERT OR IGNORE INTO wallets (telegram_id) VALUES (?)")
           .bind(member.telegram_id),
@@ -6293,15 +6725,15 @@ export default {
           INSERT OR IGNORE INTO scheduled_coin_rewards
             (telegram_id, reward_type, period_key, amount)
           VALUES (?, 'premium_daily', ?, ?)
-        `).bind(member.telegram_id, tashkentDate, member.daily_upcoins),
+        `).bind(member.telegram_id, tashkentDate, amount),
         db.prepare(`
           UPDATE wallets SET balance=balance+?, updated_at=?
           WHERE telegram_id=? AND changes()=1
-        `).bind(member.daily_upcoins, now.toISOString(), member.telegram_id),
+        `).bind(amount, now.toISOString(), member.telegram_id),
         db.prepare(`
           INSERT INTO transactions (telegram_id, amount, type, reference)
           SELECT ?, ?, 'scheduled_reward', ? WHERE changes()=1
-        `).bind(member.telegram_id, member.daily_upcoins, reference),
+        `).bind(member.telegram_id, amount, reference),
       ]);
       if (rewardResults[2].meta.changes === 1) {
         await notifyRealtimeUser(env, member.telegram_id);

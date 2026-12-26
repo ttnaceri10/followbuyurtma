@@ -24,3 +24,8 @@ test("Mini App translates known phrases inside dynamic messages without altering
   );
   assert.equal(translateText("kunduz", "eng"), "kunduz");
 });
+
+test("Premium daily reward range labels are localized", () => {
+  assert.equal(translateText("Kunlik UPcoin bonusi — eng kami", "rus"), "Минимальный ежедневный бонус UPcoin");
+  assert.equal(translateText("Kunlik UPcoin bonusi — eng ko‘pi", "eng"), "Maximum daily UPcoin bonus");
+});

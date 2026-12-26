@@ -186,6 +186,7 @@ th { color: var(--muted); font-weight: 700; }
 .topup-fiat-details h3 { margin: 0; font-size: 14px; }
 .topup-card { display: grid; gap: 4px; padding: 11px; border: 1px solid rgba(53,215,255,.2); border-radius: 12px; background: rgba(53,215,255,.05); }
 .topup-card strong { color: var(--cyan); letter-spacing: .5px; }
+.card-number { font-family: "Courier New", Courier, monospace; font-variant-numeric: tabular-nums; letter-spacing: .08em; }
 .topup-card span { color: var(--muted); font-size: 12px; }
 .admin-payment-card { display: grid; gap: 11px; padding: 14px; border: 1px solid var(--line); border-radius: 15px; background: var(--card); }
 .admin-order-details { display: grid; gap: 5px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
