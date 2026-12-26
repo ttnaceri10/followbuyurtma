@@ -2370,11 +2370,136 @@ async function readReferralStats(db, telegramId) {
   };
 }
 
+async function handleTelegramStartFallback(update, env) {
+  const message = update?.message;
+  if (!message || !message.from?.id) return null;
+  const text = typeof message.text === "string" ? message.text.trim() : "";
+  const chatId = message.chat?.id;
+  if (!Number.isSafeInteger(chatId)) return null;
+
+  const labels = {
+    "🇺🇿 O'zbekcha": "uz",
+    "🇷🇺 Русский": "rus",
+    "🇬🇧 English": "eng",
+  };
+  const selectedLanguage = labels[text];
+  const langCommand = /^\/lang(?:@[\w_]+)?(?:\s+(uz|rus|eng))?$/i.exec(text);
+  const isStart = /^\/start(?:@[\w_]+)?(?:\s|$)/.test(text);
+  if (!selectedLanguage && !langCommand && !isStart) return null;
+
+  const db = env.DB;
+  if (!db) return json({ error: "D1 database sozlanmagan" }, 503);
+  const telegramId = message.from.id;
+  try {
+    await ensureUser(db, {
+      id: telegramId,
+      username: message.from.username || null,
+      first_name: message.from.first_name || null,
+    });
+
+    let language = selectedLanguage;
+    if (langCommand?.[1]) language = langCommand[1].toLowerCase();
+    if (language) {
+      await db.prepare(
+        "UPDATE users SET language = ? WHERE telegram_id = ?",
+      ).bind(language, telegramId).run();
+      const changed = {
+        uz: "Til o'zgartirildi.",
+        rus: "Язык изменён.",
+        eng: "Language changed.",
+      }[language];
+      await telegramApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: changed,
+      });
+    } else if (isStart) {
+      const row = await db.prepare(
+        "SELECT language FROM users WHERE telegram_id = ?",
+      ).bind(telegramId).first();
+      language = ["uz", "rus", "eng"].includes(row?.language) ? row.language : null;
+      if (!language) {
+        await telegramApi(env, "sendMessage", {
+          chat_id: chatId,
+          text: "Assalomu alaykum! Bot tilini tanlang:",
+          reply_markup: {
+            keyboard: [
+              [{ text: "🇺🇿 O'zbekcha" }],
+              [{ text: "🇷🇺 Русский" }],
+              [{ text: "🇬🇧 English" }],
+            ],
+            resize_keyboard: true,
+            one_time_keyboard: true,
+          },
+        });
+        return json({ ok: true, fallback: "language" });
+      }
+    }
+
+    if (language) {
+      const welcome = {
+        uz: "Follow Buyurtma xizmatiga xush kelibsiz.",
+        rus: "Добро пожаловать в Follow Buyurtma.",
+        eng: "Welcome to Follow Buyurtma.",
+      }[language];
+      await telegramApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: welcome,
+        reply_markup: {
+          keyboard: [
+            [{ text: "OPEN" }, { text: "💎 UPcoin olish" }],
+            [{ text: "📦 Buyurtmalarim" }, { text: "💰 Balans" }],
+            [{ text: "📨 Do‘st taklif qilish" }],
+            [{ text: "🌐 Tilni o'zgartirish" }],
+          ],
+          resize_keyboard: true,
+          is_persistent: true,
+        },
+      });
+    } else if (langCommand) {
+      await telegramApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: "Assalomu alaykum! Bot tilini tanlang:",
+        reply_markup: {
+          keyboard: [
+            [{ text: "🇺🇿 O'zbekcha" }],
+            [{ text: "🇷🇺 Русский" }],
+            [{ text: "🇬🇧 English" }],
+          ],
+          resize_keyboard: true,
+          one_time_keyboard: true,
+        },
+      });
+    }
+    return json({ ok: true, fallback: "start" });
+  } catch (error) {
+    console.error("Telegram start fallback failed", error);
+    try {
+      await telegramApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: "Muammo yuz berdi. Iltimos, birozdan keyin /start buyrug'ini qayta yuboring.",
+      });
+    } catch (notifyError) {
+      console.error("Telegram start fallback notification failed", notifyError);
+    }
+    return json({ ok: false, fallback: "start_error" }, 500);
+  }
+}
+
 async function forwardTelegramWebhook(request, env) {
   const expectedSecret = env.TELEGRAM_WEBHOOK_SECRET || "";
   const suppliedSecret = request.headers.get("X-Telegram-Bot-Api-Secret-Token") || "";
   if (!expectedSecret || !constantTimeEqual(suppliedSecret, expectedSecret)) {
     return json({ error: "Unauthorized" }, 401);
+  }
+  let update;
+  try {
+    update = await request.clone().json();
+  } catch {
+    update = null;
+  }
+  if (update) {
+    const fallback = await handleTelegramStartFallback(update, env);
+    if (fallback) return fallback;
   }
   if (!env.PYTHON_WEBHOOK_URL) {
     return json({ error: "Python webhook URL sozlanmagan" }, 503);
