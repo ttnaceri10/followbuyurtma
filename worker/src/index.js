@@ -608,6 +608,58 @@ function requirePermission(access, permission) {
   );
 }
 
+async function hashSpinnerToken(token) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function issueAutomaticSpinner(db, env, telegramId, source) {
+  const setting = await db.prepare("SELECT * FROM spinner_settings WHERE id=1").first();
+  const enabled = source === "new_user" ? setting?.send_on_new_user
+    : source === "referral" ? setting?.send_on_referral
+      : source === "premium" ? setting?.send_on_premium
+        : 0;
+  if (!enabled) return false;
+  const token = crypto.randomUUID();
+  const tokenHash = await hashSpinnerToken(token);
+  await db.prepare(`
+    INSERT INTO spinner_issues
+      (id, token_hash, telegram_id, spins_remaining, source)
+    VALUES (?, ?, ?, 1, ?)
+  `).bind(crypto.randomUUID(), tokenHash, telegramId, source).run();
+  await telegramApi(env, "sendMessage", {
+    chat_id: telegramId,
+    text: "Sizga avtomatik Spinner berildi!",
+    reply_markup: {
+      inline_keyboard: [[{
+        text: "Spinnerni aylantirish",
+        web_app: {
+          url: `https://follow-buyurtma.updateinc.workers.dev/miniapp/?spinner_ticket=${encodeURIComponent(token)}#spinner`,
+        },
+      }]],
+    },
+  }).catch(error => console.error("Automatic spinner Telegram send failed", error));
+  return true;
+}
+
+function chooseWeightedSpinnerReward(rewards) {
+  const active = rewards.filter(reward => Number(reward.active) === 1);
+  if (!active.length) throw new Error("Faol spinner mukofoti yo'q");
+  const total = active.reduce((sum, reward) => sum + Number(reward.weight), 0);
+  let sample;
+  try {
+    sample = secureRandomIndex(total);
+  } catch {
+    sample = Math.floor(Math.random() * total);
+  }
+  let cursor = 0;
+  for (const reward of active) {
+    cursor += Number(reward.weight);
+    if (sample < cursor) return reward;
+  }
+  return active[active.length - 1];
+}
+
 export const ADMIN_AI_MODEL = "@cf/google/gemma-4-26b-a4b-it";
 const ADMIN_AI_ACTION_TTL_MS = 5 * 60 * 1000;
 const ADMIN_AI_TOOL = {
@@ -634,8 +686,9 @@ export const ADMIN_AI_SYSTEM_PROMPT = [
   "Use admin_api_request only for tasks within /api/admin/me/. Existing APIs enforce authorization.",
   "Known read routes: GET /overview, /orders, /payments, /upcoin-requests, /upcoin-prices, /payment-cards, /users, /announcements/roles, /rewards, /premium-plans, /contests, /events, /games, /promocodes, /subscriptions, and /roles.",
   "Known write routes: PUT /upcoin-prices and /rewards; POST /payment-cards, /users, /announcements, /discount-campaigns, /premium-plans, /contests, /events, /games, /promocodes, /subscriptions, and /roles.",
+  "Spinner writes use GET /api/admin/me/spinners, PUT /api/admin/me/spinners/settings, POST /api/admin/me/spinners/rewards, PUT/DELETE /api/admin/me/spinners/rewards/{uuid}, and POST /api/admin/me/spinners/issue.",
   "For game creation use POST /api/admin/me/games with body: {title, question, game_type ('quiz' or 'true_false'), choices ([{text,image_data}]), correct_choice_index, reward_upcoins, status}. For true_false, choices must be [{text:'To‘g‘ri',image_data:null},{text:'Noto‘g‘ri',image_data:null}] and correct_choice_index must be 0 or 1.",
-  "For promocode creation use POST /api/admin/me/promocodes with body: {code, reward_type ('upcoins' or 'discount'), reward_value, max_uses, expires_at, status}. max_uses and expires_at are required. reward_type='upcoins' uses UPcoin; reward_type='discount' uses the same reward_value as percent.",
+  "For promocode creation use POST /api/admin/me/promocodes with body: {code, reward_type ('upcoins', 'discount_percent', or 'gift'), reward_value, gift_description, max_uses, expires_at, status}. reward_type='upcoins' uses UPcoin; reward_type='discount_percent' uses reward_value as percent; gift uses gift_description.",
   "For any create/update/delete action, include complete required fields, never invent IDs or credentials, and let the confirmation preview be the final gate.",
   "Existing ID-based actions include users/{telegram_id} (PUT), users/{telegram_id}/upcoins and /upcoins/deduct (POST), admins/{telegram_id}/role (PUT), payment-cards/{id} (POST), upcoin-requests/{uuid} (POST), orders/{id}/progress and /cancel (POST), payments/{charge_id}/refund (POST), discount-campaigns/{uuid}/stop (POST), premium-plans/{uuid} (PUT), premium-requests/{uuid}/decision (POST), contests/{uuid} and /finish (PUT/POST), and events, games, promocodes, subscriptions/{id} item routes (their existing PUT/POST/DELETE methods).",
   "For ambiguous route details or required fields, first read the relevant list/detail endpoint or ask the user; never guess destructive targets.",
@@ -2451,20 +2504,20 @@ async function handleTelegramStartFallback(update, env) {
         ? [
             [{ text: "OPEN" }, { text: "💎 Купить UPcoin" }],
             [{ text: "📦 Мои заказы" }, { text: "💰 Баланс" }],
-            [{ text: "📨 Пригласить друга" }],
+            [{ text: "📨 Пригласить друга" }, { text: "Заработать UPcoin" }],
             [{ text: "🌐 Сменить язык" }],
           ]
         : language === "eng"
           ? [
               [{ text: "OPEN" }, { text: "💎 Buy UPcoin" }],
               [{ text: "📦 My orders" }, { text: "💰 Balance" }],
-              [{ text: "📨 Invite a friend" }],
+              [{ text: "📨 Invite a friend" }, { text: "Earn UPcoin" }],
               [{ text: "🌐 Change language" }],
             ]
           : [
               [{ text: "OPEN" }, { text: "💎 UPcoin olish" }],
               [{ text: "📦 Buyurtmalarim" }, { text: "💰 Balans" }],
-              [{ text: "📨 Do‘st taklif qilish" }],
+              [{ text: "📨 Do‘st taklif qilish" }, { text: "UPcoin ishlash" }],
               [{ text: "🌐 Tilni o'zgartirish" }],
             ];
       await telegramApi(env, "sendMessage", {
@@ -2779,7 +2832,16 @@ async function handleRequest(request, env) {
     try {
       requireApiSecret(request, env);
       const body = await request.json();
+      const before = await db.prepare(
+        "SELECT bot_started_at FROM users WHERE telegram_id=?",
+      ).bind(body.id).first();
       await ensureUser(db, body);
+      if (!before?.bot_started_at) {
+        await db.prepare(
+          "UPDATE users SET bot_started_at=? WHERE telegram_id=?",
+        ).bind(new Date().toISOString(), body.id).run();
+        await issueAutomaticSpinner(db, env, body.id, "new_user");
+      }
       if (await isUserBanned(db, body.id)) {
         return json({ error: "Foydalanuvchi bloklangan" }, 403);
       }
@@ -3891,6 +3953,109 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/spinners/current" && request.method === "GET") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    const ticket = url.searchParams.get("ticket") || "";
+    if (!/^[a-f0-9-]{36}$/i.test(ticket)) {
+      return json({ error: "Spinner havolasi noto'g'ri" }, 400);
+    }
+    try {
+      const tokenHash = await hashSpinnerToken(ticket);
+      const issue = await db.prepare(`
+        SELECT id, spins_remaining, source, expires_at
+        FROM spinner_issues
+        WHERE token_hash=? AND telegram_id=? AND spins_remaining>0
+          AND (expires_at IS NULL OR expires_at>?)
+      `).bind(tokenHash, user.id, new Date().toISOString()).first();
+      if (!issue) return json({ error: "Spinner topilmadi, ishlatilgan yoki muddati tugagan" }, 404);
+      const rewards = await db.prepare(
+        "SELECT id, label, reward_type, upcoins, weight FROM spinner_rewards WHERE active=1",
+      ).all();
+      return json({ issue, rewards: rewards.results });
+    } catch (error) {
+      console.error("Spinner current data could not be loaded", error);
+      return json({ error: "Spinner ma'lumotini olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/me/spinners/spin" && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try { body = await request.json(); } catch {
+      return json({ error: "Spinner so'rovi JSON bo'lishi kerak" }, 400);
+    }
+    const ticket = typeof body?.ticket === "string" ? body.ticket : "";
+    if (!/^[a-f0-9-]{36}$/i.test(ticket)) {
+      return json({ error: "Spinner havolasi noto'g'ri" }, 400);
+    }
+    try {
+      const tokenHash = await hashSpinnerToken(ticket);
+      const issue = await db.prepare(`
+        SELECT id, spins_remaining
+        FROM spinner_issues
+        WHERE token_hash=? AND telegram_id=? AND spins_remaining>0
+          AND (expires_at IS NULL OR expires_at>?)
+      `).bind(tokenHash, user.id, new Date().toISOString()).first();
+      if (!issue) return json({ error: "Spinner ishlatib bo'lmaydi" }, 409);
+      const rewards = await db.prepare(
+        "SELECT * FROM spinner_rewards WHERE active=1",
+      ).all();
+      const reward = chooseWeightedSpinnerReward(rewards.results);
+      let rewardValue = reward.label;
+      if (reward.reward_type === "upcoins") {
+        await db.batch([
+          db.prepare("UPDATE wallets SET balance=balance+?, updated_at=? WHERE telegram_id=?")
+            .bind(reward.upcoins, new Date().toISOString(), user.id),
+          db.prepare("INSERT INTO transactions (telegram_id, amount, type, reference) VALUES (?, ?, 'spinner_reward', ?)")
+            .bind(user.id, reward.upcoins, `spinner:${issue.id}:${crypto.randomUUID()}`),
+        ]);
+        rewardValue = `${reward.upcoins} UPcoin`;
+      } else if (reward.reward_type === "promo") {
+        const promo = await db.prepare("SELECT code FROM promo_codes WHERE id=? AND status='active'")
+          .bind(reward.promo_code_id).first();
+        rewardValue = promo?.code || reward.label;
+      } else if (reward.reward_type === "spin_again") {
+        await db.prepare("UPDATE spinner_issues SET spins_remaining=spins_remaining+1 WHERE id=?")
+          .bind(issue.id).run();
+      }
+      await db.batch([
+        db.prepare("UPDATE spinner_issues SET spins_remaining=spins_remaining-1 WHERE id=? AND spins_remaining>0")
+          .bind(issue.id),
+        db.prepare(`
+          INSERT INTO spinner_spins
+            (id, issue_id, telegram_id, reward_id, reward_type, reward_value)
+          VALUES (?, ?, ?, ?, ?, ?)
+        `).bind(
+          crypto.randomUUID(), issue.id, user.id, reward.id,
+          reward.reward_type, rewardValue,
+        ),
+      ]);
+      await notifyRealtimeUser(env, user.id);
+      return json({
+        reward: {
+          id: reward.id,
+          type: reward.reward_type,
+          label: reward.label,
+          value: rewardValue,
+          promo_code: reward.reward_type === "promo" ? rewardValue : null,
+        },
+      });
+    } catch (error) {
+      console.error("Spinner spin failed", error);
+      return json({ error: "Spinner aylantirib bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/me/language" && request.method === "PUT") {
     let user;
     try {
@@ -3922,6 +4087,63 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/settings" && (request.method === "GET" || request.method === "PUT")) {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    if (request.method === "GET") {
+      const row = await db.prepare(`
+        SELECT language, sound_enabled FROM users WHERE telegram_id=? AND status='active'
+      `).bind(user.id).first();
+      return json({
+        settings: {
+          language: ["uz", "rus", "eng"].includes(row?.language) ? row.language : "uz",
+          sound_enabled: row?.sound_enabled !== 0,
+        },
+      });
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "Sozlamalar JSON formatida bo'lishi kerak" }, 400);
+    }
+    if (body?.language !== undefined && !["uz", "rus", "eng"].includes(body.language)) {
+      return json({ error: "Noto'g'ri til kodi" }, 400);
+    }
+    if (body?.sound_enabled !== undefined && typeof body.sound_enabled !== "boolean") {
+      return json({ error: "Ovoz sozlamasi noto'g'ri" }, 400);
+    }
+    const language = ["uz", "rus", "eng"].includes(body?.language) ? body.language : null;
+    const soundEnabled = typeof body?.sound_enabled === "boolean" ? body.sound_enabled : null;
+    try {
+      const parts = [];
+      const values = [];
+      if (language) { parts.push("language=?"); values.push(language); }
+      if (soundEnabled !== null) { parts.push("sound_enabled=?"); values.push(soundEnabled ? 1 : 0); }
+      if (!parts.length) return json({ ok: true, settings: {} });
+      values.push(user.id);
+      const result = await db.prepare(`
+        UPDATE users SET ${parts.join(", ")}
+        WHERE telegram_id=? AND status='active'
+      `).bind(...values).run();
+      if (result.meta.changes !== 1) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      return json({
+        ok: true,
+        settings: {
+          ...(language ? { language } : {}),
+          ...(soundEnabled !== null ? { sound_enabled: soundEnabled } : {}),
+        },
+      });
+    } catch (error) {
+      console.error("Mini App settings could not be saved", error);
+      return json({ error: "Sozlamalarni saqlab bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/me/profile" && request.method === "GET") {
     let user;
     try {
@@ -3939,6 +4161,7 @@ async function handleRequest(request, env) {
       }
       const profile = await db.prepare(`
         SELECT users.id, users.telegram_id, users.username, users.first_name, users.language,
+               users.sound_enabled,
                users.status, users.registered_at, users.last_seen_at,
                COALESCE(wallets.balance, 0) AS balance
         FROM users
@@ -4686,12 +4909,26 @@ async function handleRequest(request, env) {
           readContestChannels(db, contest.id),
           readContestWinners(db, contest.id),
         ]);
+        let requiredSubscribed = true;
+        if (channels.requiredChannels.length) {
+          try {
+            const memberships = await Promise.all(
+              channels.requiredChannels.map(channel =>
+                isTelegramMember(channel, user.id, env.BOT_TOKEN)),
+            );
+            requiredSubscribed = memberships.every(Boolean);
+          } catch (error) {
+            console.error("Contest required channel check failed", error);
+            requiredSubscribed = false;
+          }
+        }
         const hasRoom = contest.finish_type !== "participants" ||
           Number(contest.participant_count) < Number(contest.participant_limit);
         return {
           ...contest,
           joined: Boolean(contest.joined),
-          can_join: contest.status === "active" && hasRoom &&
+          required_subscribed: requiredSubscribed,
+          can_join: contest.status === "active" && hasRoom && requiredSubscribed &&
             (!contest.starts_at || contest.starts_at <= now),
           required_channels: channels.requiredChannels,
           optional_channels: channels.optionalChannels,
@@ -6222,6 +6459,153 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/admin/me/spinners" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    try {
+      const [rewards, settings] = await Promise.all([
+        db.prepare("SELECT * FROM spinner_rewards ORDER BY created_at DESC").all(),
+        db.prepare("SELECT * FROM spinner_settings WHERE id=1").first(),
+      ]);
+      return json({ rewards: rewards.results, settings: settings || {} });
+    } catch (error) {
+      console.error("Spinner admin data could not be loaded", error);
+      return json({ error: "Spinner sozlamalarini olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/spinners/settings" && request.method === "PUT") {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    let body;
+    try { body = await request.json(); } catch {
+      return json({ error: "Spinner sozlamalari JSON bo'lishi kerak" }, 400);
+    }
+    const scheduledAt = typeof body?.scheduled_at === "string" && body.scheduled_at
+      ? new Date(body.scheduled_at).toISOString()
+      : null;
+    const flags = ["send_on_new_user", "send_on_referral", "send_on_premium", "allow_repeat"];
+    if (body?.scheduled_at && !scheduledAt) return json({ error: "Spinner jadval vaqti noto'g'ri" }, 400);
+    const values = flags.map(key => body?.[key] ? 1 : 0);
+    try {
+      await db.prepare(`
+        UPDATE spinner_settings
+        SET scheduled_at=?, send_on_new_user=?, send_on_referral=?,
+            send_on_premium=?, allow_repeat=?, updated_at=?
+        WHERE id=1
+      `).bind(scheduledAt, ...values, new Date().toISOString()).run();
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Spinner settings could not be saved", error);
+      return json({ error: "Spinner sozlamalarini saqlab bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/spinners/rewards" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    let body;
+    try { body = await request.json(); } catch {
+      return json({ error: "Mukofot JSON bo'lishi kerak" }, 400);
+    }
+    const label = typeof body?.label === "string" ? body.label.trim() : "";
+    const rewardType = body?.reward_type;
+    const upcoins = Number(body?.upcoins || 0);
+    const weight = Number(body?.weight);
+    if (!label || label.length > 120 ||
+        !["upcoins", "promo", "spin_again"].includes(rewardType) ||
+        !Number.isSafeInteger(weight) || weight < 1 || weight > 100000 ||
+        (rewardType === "upcoins" && (!Number.isSafeInteger(upcoins) || upcoins < 1)) ||
+        (rewardType === "promo" && typeof body?.promo_code_id !== "string")) {
+      return json({ error: "Spinner mukofot ma'lumotlari noto'g'ri" }, 400);
+    }
+    try {
+      const id = crypto.randomUUID();
+      await db.prepare(`
+        INSERT INTO spinner_rewards
+          (id, label, reward_type, upcoins, promo_code_id, weight, active)
+        VALUES (?, ?, ?, ?, ?, ?, 1)
+      `).bind(
+        id, label, rewardType, rewardType === "upcoins" ? upcoins : 0,
+        rewardType === "promo" ? body.promo_code_id : null, weight,
+      ).run();
+      return json({ id }, 201);
+    } catch (error) {
+      console.error("Spinner reward could not be created", error);
+      return json({ error: "Spinner mukofotini yaratib bo'lmadi" }, 500);
+    }
+  }
+
+  const adminSpinnerRewardMatch = path.match(/^\/api\/admin\/me\/spinners\/rewards\/([0-9a-f-]{36})$/i);
+  if (adminSpinnerRewardMatch && ["PUT", "DELETE"].includes(request.method)) {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    if (request.method === "DELETE") {
+      await db.prepare("UPDATE spinner_rewards SET active=0, updated_at=? WHERE id=?")
+        .bind(new Date().toISOString(), adminSpinnerRewardMatch[1]).run();
+      return json({ ok: true });
+    }
+    let body;
+    try { body = await request.json(); } catch {
+      return json({ error: "Mukofot JSON bo'lishi kerak" }, 400);
+    }
+    const label = typeof body?.label === "string" ? body.label.trim() : "";
+    const weight = Number(body?.weight);
+    const upcoins = Number(body?.upcoins || 0);
+    if (!label || !Number.isSafeInteger(weight) || weight < 1 || weight > 100000) {
+      return json({ error: "Spinner mukofot ma'lumotlari noto'g'ri" }, 400);
+    }
+    const result = await db.prepare(`
+      UPDATE spinner_rewards
+      SET label=?, weight=?, upcoins=?, active=?, updated_at=?
+      WHERE id=?
+    `).bind(label, weight, upcoins, body?.active === false ? 0 : 1, new Date().toISOString(), adminSpinnerRewardMatch[1]).run();
+    return result.meta.changes === 1
+      ? json({ ok: true })
+      : json({ error: "Spinner mukofoti topilmadi" }, 404);
+  }
+
+  if (path === "/api/admin/me/spinners/issue" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    let body;
+    try { body = await request.json(); } catch {
+      return json({ error: "So'rov JSON bo'lishi kerak" }, 400);
+    }
+    const telegramId = Number(body?.telegram_id);
+    const spins = Number(body?.spins_remaining ?? 1);
+    if (!Number.isSafeInteger(telegramId) || telegramId < 1 ||
+        !Number.isSafeInteger(spins) || spins < 1 || spins > 10) {
+      return json({ error: "Telegram ID yoki aylanish soni noto'g'ri" }, 400);
+    }
+    try {
+      const user = await db.prepare("SELECT 1 FROM users WHERE telegram_id=? AND status='active'")
+        .bind(telegramId).first();
+      if (!user) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      const token = crypto.randomUUID();
+      const tokenHash = await hashSpinnerToken(token);
+      await db.prepare(`
+        INSERT INTO spinner_issues
+          (id, token_hash, telegram_id, spins_remaining, source)
+        VALUES (?, ?, ?, ?, ?)
+      `).bind(crypto.randomUUID(), tokenHash, telegramId, spins, body?.source || "admin").run();
+      await telegramApi(env, "sendMessage", {
+        chat_id: telegramId,
+        text: "Sizga tasodifiy mukofotli Spinner berildi!",
+        reply_markup: {
+          inline_keyboard: [[{
+            text: "Spinnerni aylantirish",
+            web_app: { url: `${new URL(request.url).origin}/miniapp/?spinner_ticket=${encodeURIComponent(token)}#spinner` },
+          }]],
+        },
+      });
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Spinner could not be issued", error);
+      return json({ error: "Spinner bera yoki Telegramga yubora bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/admin/me/games" && request.method === "GET") {
     const authorization = await requireMiniAppPermission(
       request, env, db, "games.manage",
@@ -7248,6 +7632,41 @@ export default {
   async scheduled(_event, env) {
     const db = env.DB;
     const now = new Date();
+    try {
+      const spinner = await db.prepare(
+        "SELECT scheduled_at FROM spinner_settings WHERE id=1",
+      ).first();
+      if (spinner?.scheduled_at && new Date(spinner.scheduled_at).getTime() <= now.getTime()) {
+        const users = await db.prepare(
+          "SELECT telegram_id FROM users WHERE status='active'",
+        ).all();
+        for (const user of users.results) {
+          const token = crypto.randomUUID();
+          const tokenHash = await hashSpinnerToken(token);
+          await db.prepare(`
+            INSERT INTO spinner_issues
+              (id, token_hash, telegram_id, spins_remaining, source)
+            VALUES (?, ?, ?, 1, 'scheduled')
+          `).bind(crypto.randomUUID(), tokenHash, user.telegram_id).run();
+          await telegramApi(env, "sendMessage", {
+            chat_id: user.telegram_id,
+            text: "Sizga belgilangan spinner berildi!",
+            reply_markup: {
+              inline_keyboard: [[{
+                text: "Spinnerni aylantirish",
+                web_app: {
+                  url: `https://follow-buyurtma.updateinc.workers.dev/miniapp/?spinner_ticket=${encodeURIComponent(token)}#spinner`,
+                },
+              }]],
+            },
+          }).catch(error => console.error("Scheduled spinner Telegram send failed", error));
+        }
+        await db.prepare("UPDATE spinner_settings SET scheduled_at=NULL, updated_at=? WHERE id=1")
+          .bind(now.toISOString()).run();
+      }
+    } catch (error) {
+      console.error("Scheduled spinner delivery failed", error);
+    }
     const tashkentDateParts = new Intl.DateTimeFormat("en-US", {
       timeZone: "Asia/Tashkent",
       year: "numeric",

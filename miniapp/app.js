@@ -29,6 +29,8 @@ const tabTitles = {
   create: "Buyurtma berish",
   history: "Buyurtmalar tarixi",
   profile: "Profil",
+  settings: "Sozlamalar",
+  spinner: "Spinner",
   topup: "UPcoin narxlari",
   admin: "Admin Panel",
 };
@@ -89,6 +91,7 @@ let adminCards = [];
 let adminPrices = {};
 let adminRewards = { settings: {}, campaigns: [] };
 let adminPremium = { plans: [], requests: [] };
+let adminSpinners = { rewards: [], settings: {} };
 let ordersView = "mine";
 let realtimeSocket = null;
 let realtimeReconnectTimer = null;
@@ -98,6 +101,7 @@ let realtimeReconnectAttempts = 0;
 let realtimeConnecting = false;
 let realtimeStopped = false;
 let languageObserver = null;
+let spinnerTicket = new URLSearchParams(window.location.search).get("spinner_ticket") || "";
 
 async function api(path, options = {}) {
   initData = readInitData() || initData;
@@ -129,6 +133,17 @@ function escapeHtml(value) {
   const div = document.createElement("div");
   div.textContent = value ?? "";
   return div.innerHTML;
+}
+
+function playMiniAppSound(name) {
+  if (profile?.sound_enabled === false) return;
+  try {
+    const audio = new Audio(`/miniapp/sound/${name}.mp3`);
+    audio.volume = 0.75;
+    void audio.play().catch(() => {});
+  } catch {
+    // Browser audio is optional and never blocks the UI.
+  }
 }
 
 function formatTashkent(value) {
@@ -231,6 +246,8 @@ function renderContestCards() {
       ? "Yakunlangan"
       : contest.joined
       ? "Qatnashyapsiz"
+      : contest.required_subscribed === false
+        ? "Majburiy obunani bajaring"
       : participantLimitReached
         ? "Qatnashchilar soni to‘ldi"
         : contest.can_join ? "Konkursda qatnashish" : "Tez kunda boshlanadi";
@@ -502,22 +519,10 @@ function renderProfile() {
       <div class="profile-row"><span>Telegram username</span><strong>${escapeHtml(profile.username ? `@${profile.username}` : "Ko‘rsatilmagan")}</strong></div>
       <div class="profile-row"><span>Telegram ID</span><strong>${escapeHtml(profile.telegram_id)}</strong></div>
       <div class="profile-row"><span>UPcoin balans</span><strong>${escapeHtml(profile.balance)} UPcoin</strong></div>
-      <div class="profile-row"><span>Til</span><strong>${escapeHtml(languageNames[profile.language] || "Tanlanmagan")}</strong></div>
       <div class="profile-row"><span>Ro‘yxatdan o‘tgan</span><strong>${escapeHtml(formatTashkent(profile.registered_at))}</strong></div>
     </section>
+    <button class="primary-button settings-entry-button" type="button" data-navigate="settings">⚙️ Sozlamalar</button>
     <section class="profile-tools">
-      <form class="language-form form-card">
-        <h2>Til sozlamasi</h2>
-        <label class="field"><span>Til</span>
-          <select name="language">
-            <option value="uz" ${profile.language === "uz" ? "selected" : ""}>🇺🇿 O‘zbekcha</option>
-            <option value="rus" ${profile.language === "rus" ? "selected" : ""}>🇷🇺 Русский</option>
-            <option value="eng" ${profile.language === "eng" ? "selected" : ""}>🇬🇧 English</option>
-          </select>
-        </label>
-        <button class="secondary-button" type="submit">Tilni saqlash</button>
-        <div class="form-message" aria-live="polite"></div>
-      </form>
       <form class="promo-redeem-form form-card">
         <h2>Promokoddan foydalanish</h2>
         <label class="field"><span>Promokod</span><input name="code" maxlength="32" autocomplete="off" required></label>
@@ -592,22 +597,108 @@ function renderProfile() {
         <button class="primary-button" type="button" data-open-admin>Admin Paneliga kirish</button>
       </section>
     ` : ""}
-    <section class="danger-zone">
-      <h2>Xavfli zona</h2>
-      <form class="telegram-id-change-form form-card">
-        <h3>Telegram ID o‘zgartirish</h3>
-        <p class="form-hint">Yangi Telegram akkaunt botda /start bosgan bo‘lishi kerak. Tasdiqlash havolasi o‘rniga yangi akkauntdan botga yuboriladigan bir martalik buyruq beriladi.</p>
-        <label class="field"><span>Yangi Telegram ID</span><input name="telegram_id" type="number" min="1" step="1" required></label>
-        <button class="secondary-button" type="submit">ID almashtirish so‘rovini yaratish</button>
-        <div class="form-message" aria-live="polite"></div>
-      </form>
-      <div class="account-delete-card">
-        <h3>Akkauntni o‘chirish</h3>
-        <p class="form-hint">Profil ma’lumotlari o‘chiriladi; buyurtma va moliyaviy tarix saqlanadi. Bu amalni ortga qaytarib bo‘lmaydi.</p>
-        <button class="secondary-button danger-button" type="button" data-delete-account>Akkauntni o‘chirish</button>
-      </div>
-    </section>
     ${renderFooter()}
+  `;
+}
+
+function renderSettings() {
+  const lang = profile?.language || "uz";
+  const labels = {
+    uz: {
+      title: "Sozlamalar", language: "Til", sound: "Ovozlar", soundHint: "Mukofot va aylanish ovozlari",
+      telegramId: "Telegram ID o‘zgartirish", telegramHint: "Yangi Telegram akkaunt botda /start bosgan bo‘lishi kerak.",
+      danger: "Xavfli zona", delete: "Akkauntni o‘chirish",
+      deleteHint: "Profil ma’lumotlari o‘chiriladi; buyurtma va moliyaviy tarix saqlanadi.",
+      save: "Saqlash", yes: "Yoqilgan", no: "O‘chirilgan",
+    },
+    rus: {
+      title: "Настройки", language: "Язык", sound: "Звуки", soundHint: "Звуки награды и вращения",
+      telegramId: "Изменить Telegram ID", telegramHint: "Новый Telegram аккаунт должен был запустить бота командой /start.",
+      danger: "Опасная зона", delete: "Удалить аккаунт",
+      deleteHint: "Данные профиля удалятся, история заказов и платежей сохранится.",
+      save: "Сохранить", yes: "Включено", no: "Выключено",
+    },
+    eng: {
+      title: "Settings", language: "Language", sound: "Sounds", soundHint: "Reward and spinning sounds",
+      telegramId: "Change Telegram ID", telegramHint: "The new Telegram account must have started the bot with /start.",
+      danger: "Danger Zone", delete: "Delete account",
+      deleteHint: "Profile data will be deleted; order and financial history will be kept.",
+      save: "Save", yes: "Enabled", no: "Disabled",
+    },
+  }[lang];
+  const soundEnabled = profile?.sound_enabled !== false;
+  return `
+    <section class="settings-page">
+      <button class="admin-back" type="button" data-navigate="profile">← ${lang === "rus" ? "Назад" : lang === "eng" ? "Back" : "Profilga"}</button>
+      <section class="settings-hero">
+        <span class="admin-kicker">FOLLOW BUYURTMA</span>
+        <h2>${labels.title}</h2>
+      </section>
+      <section class="settings-grid">
+        <article class="settings-card">
+          <h3>${labels.language}</h3>
+          <form class="settings-language-form form-card">
+            <label class="field"><span>${labels.language}</span>
+              <select name="language">
+                <option value="uz" ${lang === "uz" ? "selected" : ""}>🇺🇿 O‘zbekcha</option>
+                <option value="rus" ${lang === "rus" ? "selected" : ""}>🇷🇺 Русский</option>
+                <option value="eng" ${lang === "eng" ? "selected" : ""}>🇬🇧 English</option>
+              </select>
+            </label>
+            <button class="primary-button" type="submit">${labels.save}</button>
+            <div class="form-message" aria-live="polite"></div>
+          </form>
+        </article>
+        <article class="settings-card">
+          <div class="settings-toggle-heading">
+            <div><h3>${labels.sound}</h3><p>${labels.soundHint}</p></div>
+            <label class="toggle">
+              <input type="checkbox" name="sound_enabled" ${soundEnabled ? "checked" : ""}>
+              <span aria-hidden="true"></span>
+            </label>
+          </div>
+          <strong class="settings-toggle-state">${soundEnabled ? labels.yes : labels.no}</strong>
+        </article>
+      </section>
+      <section class="danger-zone">
+        <h2>${labels.danger}</h2>
+        <form class="telegram-id-change-form form-card">
+          <h3>${labels.telegramId}</h3>
+          <p class="form-hint">${labels.telegramHint}</p>
+          <label class="field"><span>Telegram ID</span><input name="telegram_id" type="number" min="1" step="1" required></label>
+          <button class="secondary-button" type="submit">${labels.save}</button>
+          <div class="form-message" aria-live="polite"></div>
+        </form>
+        <div class="account-delete-card">
+          <h3>${labels.delete}</h3>
+          <p class="form-hint">${labels.deleteHint}</p>
+          <button class="secondary-button danger-button" type="button" data-delete-account>${labels.delete}</button>
+        </div>
+      </section>
+      ${renderFooter()}
+    </section>
+  `;
+}
+
+function renderSpinner() {
+  return `
+    <section class="spinner-page">
+      <section class="spinner-hero">
+        <span class="admin-kicker">FOLLOW BUYURTMA · SPINNER</span>
+        <h2>Omadli aylanish</h2>
+        <p>Har bir aylanish tasodifiy mukofot beradi.</p>
+      </section>
+      <div class="spinner-wheel" aria-label="Mukofot spinneri">
+        <div class="spinner-wheel-inner">
+          <span>UPcoin</span><span>PROMO</span><span>KEYIN</span>
+        </div>
+        <div class="spinner-pointer" aria-hidden="true"></div>
+      </div>
+      <button class="primary-button spinner-spin-button" type="button" ${spinnerTicket ? "" : "disabled"}>
+        Spinnerni aylantirish
+      </button>
+      <div class="spinner-result" aria-live="polite"></div>
+    </section>
   `;
 }
 
@@ -758,6 +849,7 @@ function adminSectionNav(active) {
           ${item("contests", "♢", "Konkurslar", canManageContests)}
           ${item("promocodes", "⌁", "Promokodlar", canManagePromocodes)}
           ${item("games", "✓", "O‘yinlar", canManageGames)}
+          ${item("spinners", "◉", "Spinner", canManageCoins)}
           ${item("announcements", "↗", "E’lon", canManageAnnouncements)}
         </div>
       </div>
@@ -1128,6 +1220,79 @@ function renderQuizForm(game = null) {
       </div>
       <div class="form-message" aria-live="polite"></div>
     </form>
+  `;
+}
+
+function renderAdminSpinners() {
+  const rewards = (adminSpinners.rewards || []).filter(reward => reward.active === 1);
+  const settings = adminSpinners.settings || {};
+  const scheduledAt = settings.scheduled_at
+    ? new Date(settings.scheduled_at).toISOString().slice(0, 16)
+    : "";
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("spinners")}
+      ${adminPageHeader("Spinner", "Tasodifiy mukofotlar, yuborish shartlari va aylanish ruxsatlarini boshqarish.")}
+      <section class="admin-list-section">
+        <h3 class="section-title">Mukofotlar va % ehtimolligi</h3>
+        ${rewards.map(reward => `
+          <article class="role-card">
+            <strong>${escapeHtml(reward.label)}</strong>
+            <span>${escapeHtml(reward.reward_type)} · ${Number(reward.weight)} og‘irlik · ${reward.active === 1 ? "Faol" : "Nofaol"}</span>
+            <form class="spinner-reward-edit form-card" data-reward-id="${escapeHtml(reward.id)}">
+              <label class="field"><span>Nom</span><input name="label" maxlength="120" value="${escapeHtml(reward.label)}" required></label>
+              <label class="field"><span>Tushish og‘irligi</span><input name="weight" type="number" min="1" max="100000" value="${Number(reward.weight)}" required></label>
+              ${reward.reward_type === "upcoins" ? `<label class="field"><span>UPcoin</span><input name="upcoins" type="number" min="1" value="${Number(reward.upcoins)}" required></label>` : ""}
+              <div class="form-actions">
+                <button class="secondary-button" type="submit">Saqlash</button>
+                <button class="secondary-button danger-button" type="button" data-delete-spinner-reward="${escapeHtml(reward.id)}">O‘chirish</button>
+              </div>
+              <div class="form-message" aria-live="polite"></div>
+            </form>
+          </article>
+        `).join("") || `<p class="form-hint">Spinner mukofoti hali yo‘q.</p>`}
+        <details class="admin-editor">
+          <summary>＋ Mukofot qo‘shish</summary>
+          <form class="spinner-reward-form form-card">
+            <label class="field"><span>Nom</span><input name="label" maxlength="120" required></label>
+            <label class="field"><span>Turi</span>
+              <select name="reward_type">
+                <option value="upcoins">UPcoin</option>
+                <option value="promo">Promokod</option>
+                <option value="spin_again">Yana bir aylanish</option>
+              </select>
+            </label>
+            <label class="field"><span>UPcoin miqdori</span><input name="upcoins" type="number" min="1" value="10"></label>
+            <label class="field"><span>Promokod ID</span><input name="promo_code_id" maxlength="36" placeholder="Promokod ichki ID si"></label>
+            <label class="field"><span>Tushish og‘irligi / % nisbati</span><input name="weight" type="number" min="1" max="100000" value="10" required></label>
+            <button class="primary-button" type="submit">Qo‘shish</button>
+            <div class="form-message" aria-live="polite"></div>
+          </form>
+        </details>
+      </section>
+      <details class="admin-editor">
+        <summary>Spinner yuborish sozlamalari</summary>
+        <form class="spinner-settings-form form-card">
+          <label class="field"><span>Belgilanagan sanadagi vaqt</span><input name="scheduled_at" type="datetime-local" value="${scheduledAt}"></label>
+          <label class="permission-option"><input type="checkbox" name="send_on_new_user" ${settings.send_on_new_user === 1 ? "checked" : ""}><span>Yangi /start foydalanuvchisiga</span></label>
+          <label class="permission-option"><input type="checkbox" name="send_on_referral" ${settings.send_on_referral === 1 ? "checked" : ""}><span>Taklif qilingan foydalanuvchiga</span></label>
+          <label class="permission-option"><input type="checkbox" name="send_on_premium" ${settings.send_on_premium === 1 ? "checked" : ""}><span>Premium sotib olganlarga</span></label>
+          <label class="permission-option"><input type="checkbox" name="allow_repeat" ${settings.allow_repeat !== 0 ? "checked" : ""}><span>Yana aylantirishga ruxsat</span></label>
+          <button class="primary-button" type="submit">Saqlash</button>
+          <div class="form-message" aria-live="polite"></div>
+        </form>
+      </details>
+      <details class="admin-editor">
+        <summary>Foydalanuvchiga qo‘lda yuborish</summary>
+        <form class="spinner-issue-form form-card">
+          <label class="field"><span>Telegram ID</span><input name="telegram_id" type="number" min="1" required></label>
+          <label class="field"><span>Aylanishlar soni</span><input name="spins_remaining" type="number" min="1" max="10" value="1" required></label>
+          <button class="primary-button" type="submit">Bot orqali yuborish</button>
+          <div class="form-message" aria-live="polite"></div>
+        </form>
+      </details>
+    </section>
   `;
 }
 
@@ -1811,6 +1976,7 @@ function renderAdminPanel() {
   if (adminSection === "events") return renderAdminEvents();
   if (adminSection === "promocodes") return renderAdminPromocodes();
   if (adminSection === "games") return renderAdminGames();
+  if (adminSection === "spinners") return renderAdminSpinners();
   if (adminSection === "announcements") return renderAdminAnnouncements();
   if (adminSection === "rewards") return renderAdminRewards();
   if (adminSection === "premium") return renderAdminPremium();
@@ -1926,6 +2092,8 @@ function render() {
   }
   if (activeTab === "create") page.innerHTML = `${subscriptionPrompt}${renderCreateOrder()}`;
   if (activeTab === "profile") page.innerHTML = `${subscriptionPrompt}${renderProfile()}`;
+  if (activeTab === "settings") page.innerHTML = renderSettings();
+  if (activeTab === "spinner") page.innerHTML = renderSpinner();
   if (activeTab === "topup") page.innerHTML = `${subscriptionPrompt}${renderTopup()}`;
   if (activeTab === "admin") page.innerHTML = renderAdminPanel();
 
@@ -1944,6 +2112,7 @@ function render() {
     });
   }
   bindTabActions();
+  bindSpinner();
   bindOrderDetails();
   bindSearch();
   bindOrderViewSwitch();
@@ -1955,6 +2124,7 @@ function render() {
   bindAdminCoinsForms();
   bindAnnouncementForms();
   bindRewardAndPremiumForms();
+  bindSpinnerForms();
   bindPremiumPurchaseForms();
   bindEventForms();
   bindPromoForms();
@@ -1966,6 +2136,44 @@ function render() {
   bindRoleForms();
   bindSubscriptionForms();
   bindAdminAiForms();
+}
+
+function bindSpinner() {
+  const button = page.querySelector(".spinner-spin-button");
+  if (!button) return;
+  button.addEventListener("click", async () => {
+    if (!spinnerTicket) return;
+    button.disabled = true;
+    const wheel = page.querySelector(".spinner-wheel");
+    const result = page.querySelector(".spinner-result");
+    result.textContent = "";
+    playMiniAppSound("wheelSpinning");
+    wheel?.classList.add("spinning");
+    try {
+      const response = await api("/api/me/spinners/spin", {
+        method: "POST",
+        body: JSON.stringify({ ticket: spinnerTicket }),
+      });
+      await new Promise(resolve => setTimeout(resolve, 2600));
+      wheel?.classList.remove("spinning");
+      const reward = response.reward;
+      if (reward.type === "promo") {
+        result.innerHTML = `<strong>${escapeHtml(reward.label)}</strong><div class="spinner-promo-code">${escapeHtml(reward.promo_code)}</div>`;
+      } else if (reward.type === "spin_again") {
+        result.innerHTML = `<strong>${escapeHtml(reward.label)}</strong><p>Yana bir aylanish ruxsat berildi.</p>`;
+      } else {
+        result.innerHTML = `<strong>${escapeHtml(reward.value)}</strong>`;
+      }
+      playMiniAppSound("earned");
+      await loadData();
+      render();
+    } catch (error) {
+      wheel?.classList.remove("spinning");
+      result.textContent = error.message;
+      result.className = "spinner-result error";
+      button.disabled = false;
+    }
+  });
 }
 
 function bindTabActions() {
@@ -1987,7 +2195,7 @@ function bindAdminAiForms() {
     if (!message || adminAiSending) return;
     adminAiSending = true;
     adminAiError = "";
-    render();
+    const chatScroll = window.scrollY;
     try {
       await api("/api/admin/me/ai-chat", {
         method: "POST",
@@ -2001,6 +2209,11 @@ function bindAdminAiForms() {
     } finally {
       adminAiSending = false;
       render();
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: chatScroll, behavior: "auto" });
+        const chat = page.querySelector(".admin-ai-chat");
+        if (chat) chat.scrollTop = chat.scrollHeight;
+      });
     }
   });
   page.querySelector("[data-ai-confirm]")?.addEventListener("click", async event => {
@@ -2096,6 +2309,7 @@ async function openAdminPanel() {
     ["contests", "contests.manage"],
     ["promocodes", "promocodes.manage"],
     ["games", "games.manage"],
+    ["spinners", "coins.manage"],
     ["announcements", "announcements.manage"],
     ["rewards", "rewards.manage"],
     ["premium", "premium.manage"],
@@ -2156,6 +2370,8 @@ async function openAdminSection(section) {
       adminPromoCodes = (await api("/api/admin/me/promocodes")).promocodes;
     } else if (section === "games") {
       adminGames = (await api("/api/admin/me/games")).games;
+    } else if (section === "spinners") {
+      adminSpinners = await api("/api/admin/me/spinners");
     } else if (section === "announcements") {
       adminAnnouncementRoles = (await api("/api/admin/me/announcements/roles")).roles;
     } else if (section === "rewards") {
@@ -2228,6 +2444,110 @@ async function loadAdminPayments(reset = false) {
 
 async function loadTopupOptions() {
   topupOptions = await api("/api/me/upcoin-options");
+}
+
+function bindSpinnerForms() {
+  page.querySelectorAll(".spinner-reward-edit").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const message = form.querySelector(".form-message");
+      try {
+        await api(`/api/admin/me/spinners/rewards/${encodeURIComponent(form.dataset.rewardId)}`, {
+          method: "PUT",
+          body: JSON.stringify({
+            label: data.get("label"),
+            weight: Number(data.get("weight")),
+            upcoins: Number(data.get("upcoins") || 0),
+          }),
+        });
+        await openAdminSection("spinners");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+      }
+    });
+  });
+  page.querySelectorAll("[data-delete-spinner-reward]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Spinner mukofoti o‘chirilsinmi?")) return;
+      try {
+        await api(`/api/admin/me/spinners/rewards/${encodeURIComponent(button.dataset.deleteSpinnerReward)}`, {
+          method: "DELETE",
+        });
+        await openAdminSection("spinners");
+      } catch (error) {
+        notice = error.message;
+        render();
+      }
+    });
+  });
+  page.querySelector(".spinner-reward-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = form.querySelector(".form-message");
+    const data = new FormData(form);
+    try {
+      await api("/api/admin/me/spinners/rewards", {
+        method: "POST",
+        body: JSON.stringify({
+          label: data.get("label"),
+          reward_type: data.get("reward_type"),
+          upcoins: Number(data.get("upcoins") || 0),
+          promo_code_id: data.get("promo_code_id")?.toString().trim() || undefined,
+          weight: Number(data.get("weight")),
+        }),
+      });
+      await openAdminSection("spinners");
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+    }
+  });
+  page.querySelector(".spinner-settings-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const message = form.querySelector(".form-message");
+    try {
+      await api("/api/admin/me/spinners/settings", {
+        method: "PUT",
+        body: JSON.stringify({
+          scheduled_at: data.get("scheduled_at")?.toString() || null,
+          send_on_new_user: data.get("send_on_new_user") !== null,
+          send_on_referral: data.get("send_on_referral") !== null,
+          send_on_premium: data.get("send_on_premium") !== null,
+          allow_repeat: data.get("allow_repeat") !== null,
+        }),
+      });
+      notice = "Spinner sozlamalari saqlandi.";
+      await openAdminSection("spinners");
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+    }
+  });
+  page.querySelector(".spinner-issue-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const message = form.querySelector(".form-message");
+    try {
+      await api("/api/admin/me/spinners/issue", {
+        method: "POST",
+        body: JSON.stringify({
+          telegram_id: Number(data.get("telegram_id")),
+          spins_remaining: Number(data.get("spins_remaining")),
+          source: "admin",
+        }),
+      });
+      notice = "Spinner bot orqali foydalanuvchiga yuborildi.";
+      render();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+    }
+  });
 }
 
 function bindAdminForms() {
@@ -3100,6 +3420,44 @@ function bindPromoForms() {
 }
 
 function bindProfileForms() {
+  page.querySelector(".settings-language-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const button = form.querySelector('button[type="submit"]');
+    const message = form.querySelector(".form-message");
+    const language = form.elements.language.value;
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      await api("/api/me/settings", {
+        method: "PUT",
+        body: JSON.stringify({ language }),
+      });
+      profile.language = language;
+      profile.sound_enabled = profile.sound_enabled !== false;
+      notice = language === "rus" ? "Язык сохранён." : language === "eng" ? "Language saved." : "Til saqlandi.";
+      render();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+  page.querySelector('.toggle input[name="sound_enabled"]')?.addEventListener("change", async event => {
+    const soundEnabled = event.currentTarget.checked;
+    try {
+      await api("/api/me/settings", {
+        method: "PUT",
+        body: JSON.stringify({ sound_enabled: soundEnabled }),
+      });
+      profile.sound_enabled = soundEnabled;
+      render();
+    } catch (error) {
+      event.currentTarget.checked = !soundEnabled;
+      notice = error.message;
+      render();
+    }
+  });
   page.querySelector(".language-form")?.addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget;
@@ -4029,7 +4387,11 @@ async function loadData() {
   ]);
   allOrders = ordersData.orders;
   marketOrders = marketplaceData.orders;
+  const previousBalance = Number(profile?.balance || 0);
   profile = profileData.profile;
+  if (previousBalance > 0 && Number(profile.balance || 0) > previousBalance) {
+    playMiniAppSound("earned");
+  }
   const headerBalance = document.getElementById("headerBalance");
   if (headerBalance?.querySelector("span")) {
     headerBalance.querySelector("span").textContent = `${Number(profile.balance || 0)} UPcoin`;
@@ -4071,6 +4433,7 @@ function refreshFromRealtime() {
     if (activeTab === "create" && page.querySelector("#orderForm")) return;
     try {
       await loadData();
+      if (spinnerTicket) activeTab = "spinner";
       if (activeTab !== "admin") render();
     } catch (error) {
       console.error("Mini App real-time data refresh failed", error);

@@ -238,6 +238,11 @@ MENU_LABELS = {
         "rus": "📨 Пригласить друга",
         "eng": "📨 Invite a friend",
     },
+    "earn_upcoins": {
+        "uz": "UPcoin ishlash",
+        "rus": "Заработать UPcoin",
+        "eng": "Earn UPcoin",
+    },
     "change_language": {
         "uz": "🌐 Tilni o'zgartirish",
         "rus": "🌐 Сменить язык",
@@ -272,7 +277,10 @@ def main_menu(lang: str) -> ReplyKeyboardMarkup:
             KeyboardButton(text=MENU_LABELS["my_orders"][lang]),
             KeyboardButton(text=MENU_LABELS["balance"][lang]),
         ],
-        [KeyboardButton(text=MENU_LABELS["referral"][lang])],
+        [
+            KeyboardButton(text=MENU_LABELS["referral"][lang]),
+            KeyboardButton(text=MENU_LABELS["earn_upcoins"][lang]),
+        ],
         [KeyboardButton(text=MENU_LABELS["change_language"][lang])],
     ]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
@@ -800,6 +808,24 @@ def build_bot(settings: Settings, repository: Repository):
         if isinstance(message, Message):
             await message.edit_reply_markup(reply_markup=None)
             await send_welcome(message, lang)
+
+    @router.message(F.text.in_(set(MENU_LABELS["earn_upcoins"].values())))
+    async def earn_upcoins(message: Message) -> None:
+        lang = await user_language(message.from_user.id)
+        text = {
+            "uz": "UPcoin ishlash uchun buyurtmalar kanaliga o‘ting:",
+            "rus": "Для заработка UPcoin перейдите в канал заказов:",
+            "eng": "For earning UPcoin, open the orders channel:",
+        }[lang]
+        await message.answer(
+            text,
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text="https://t.me/FollowBuyurtmalar",
+                    url="https://t.me/FollowBuyurtmalar",
+                )
+            ]]),
+        )
 
     @router.message(F.text.in_(set(MENU_LABELS["change_language"].values())))
     async def change_language_from_keyboard(message: Message) -> None:

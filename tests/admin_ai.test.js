@@ -16,12 +16,17 @@ test("AI assistant uses the exact Cloudflare Gemma model ID", () => {
 test("AI confirmation and super-admin shortcuts expose clear action labels", async () => {
   const app = await readFile(new URL("../miniapp/app.js", import.meta.url), "utf8");
   const css = await readFile(new URL("../miniapp/styles.css", import.meta.url), "utf8");
+  const bot = await readFile(new URL("../app/bot.py", import.meta.url), "utf8");
   assert.match(app, />Ruxsat</);
   assert.match(app, />Rad etish</);
   assert.match(app, /data-admin-section="ai"/);
   assert.match(app, /AI yordamchi/);
   assert.match(app, /admin-nav-group/);
   assert.match(css, /position:\s*sticky;\s*bottom:/);
+  assert.match(bot, /UPcoin ishlash/);
+  assert.match(app, /renderSettings/);
+  assert.match(app, /renderSpinner/);
+  assert.match(app, /spinner-reward-form/);
 });
 
 test("AI system prompt grants game and promocode creation instructions", () => {
