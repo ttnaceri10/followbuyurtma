@@ -1036,6 +1036,7 @@ function hasAdminPermission(permission) {
 
 function adminSectionNav(active) {
   const can = hasAdminPermission;
+  const isSuperAdmin = profile?.admin_role === "super_admin";
   const canManageUsers = can("users.manage");
   const canManageCoins = can("coins.credit") || can("coins.deduct") || can("coins.view");
   const canManageContests = can("contests.manage");
@@ -2416,6 +2417,7 @@ function renderAdminDeveloper() {
 }
 
 function renderAdminPanel() {
+  const isSuperAdmin = profile?.admin_role === "super_admin";
   if (adminError) {
     return `
       <section class="admin-page">
