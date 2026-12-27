@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash, createHmac } from "node:crypto";
+import { webcrypto } from "node:crypto";
 import test from "node:test";
 
 import worker from "../worker/src/index.js";
@@ -56,22 +56,6 @@ function createDatabase() {
       return [];
     },
   };
-}
-
-async function createTelegramWidgetPayload(user) {
-  const payload = {
-    id: user.id,
-    first_name: user.first_name,
-    username: user.username,
-    auth_date: Math.floor(Date.now() / 1000),
-  };
-  const dataCheckString = Object.entries(payload)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, value]) => `${key}=${value}`)
-    .join("\n");
-  const secret = createHash("sha256").update(botToken).digest();
-  payload.hash = createHmac("sha256", secret).update(dataCheckString).digest("hex");
-  return payload;
 }
 
 test("Worker root serves the Mini App while health remains a JSON endpoint", async () => {
@@ -151,29 +135,200 @@ test("Telegram ID login sends a one-time code and returns an API-valid session",
   }
 });
 
-test("Telegram Login Widget requires a valid fresh Telegram signature", async () => {
-  const DB = createDatabase();
-  const user = { id: 12580, first_name: "Test", username: "test_user" };
-  const payload = await createTelegramWidgetPayload(user);
-  const valid = await worker.fetch(
-    new Request("https://worker.example/api/auth/telegram", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
-    { BOT_TOKEN: botToken, DB },
-  );
-  assert.equal(valid.status, 200);
-  assert.ok((await valid.json()).init_data);
+function createOAuthDatabase() {
+  let state = null;
+  let ticket = null;
+  return {
+    get state() {
+      return state;
+    },
+    prepare(query) {
+      let bindings = [];
+      return {
+        bind(...values) {
+          bindings = values;
+          return this;
+        },
+        async first() {
+          if (/SELECT nonce, code_verifier FROM telegram_oidc_states/.test(query)) return state;
+          if (/UPDATE web_login_tickets SET consumed_at/.test(query)) {
+            if (!ticket || ticket.consumed_at) return null;
+            ticket.consumed_at = bindings[0];
+            return { init_data: ticket.init_data };
+          }
+          if (/SELECT status FROM users WHERE telegram_id = \?/.test(query)) {
+            return { status: "active" };
+          }
+          if (/SELECT balance FROM wallets/.test(query)) return { balance: 42 };
+          return null;
+        },
+        async run() {
+          if (/INSERT INTO telegram_oidc_states/.test(query)) {
+            state = {
+              state_hash: bindings[0],
+              nonce: bindings[1],
+              code_verifier: bindings[2],
+              expires_at: bindings[4],
+              consumed_at: null,
+            };
+            return { meta: { changes: 1 } };
+          }
+          if (/UPDATE telegram_oidc_states SET consumed_at/.test(query)) {
+            if (!state || state.consumed_at) return { meta: { changes: 0 } };
+            state.consumed_at = bindings[0];
+            return { meta: { changes: 1 } };
+          }
+          if (/INSERT INTO web_login_tickets/.test(query)) {
+            ticket = {
+              ticket_hash: bindings[0],
+              init_data: bindings[1],
+              expires_at: bindings[2],
+              consumed_at: null,
+            };
+            return { meta: { changes: 1 } };
+          }
+          return { meta: { changes: 0 } };
+        },
+      };
+    },
+    async batch() {
+      return [];
+    },
+  };
+}
 
-  payload.hash = "0".repeat(64);
-  const invalid = await worker.fetch(
-    new Request("https://worker.example/api/auth/telegram", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    }),
-    { BOT_TOKEN: botToken, DB },
+function base64UrlEncode(value) {
+  return Buffer.from(value).toString("base64url");
+}
+
+test("Telegram OAuth uses state and PKCE, validates ID tokens, and issues one-time login tickets", async () => {
+  const DB = createOAuthDatabase();
+  const botId = "8685103366";
+  const clientSecret = "oauth-test-secret";
+  const publicBaseUrl = "https://worker.example";
+  const env = {
+    BOT_TOKEN: botToken,
+    TELEGRAM_CLIENT_ID: botId,
+    TELEGRAM_CLIENT_SECRET: clientSecret,
+    PUBLIC_BASE_URL: publicBaseUrl,
+    DB,
+  };
+  const originalFetch = globalThis.fetch;
+  const keyPair = await webcrypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign", "verify"],
   );
-  assert.equal(invalid.status, 401);
+  const publicJwk = await webcrypto.subtle.exportKey("jwk", keyPair.publicKey);
+  publicJwk.kid = "test-kid";
+  publicJwk.use = "sig";
+  publicJwk.alg = "RS256";
+
+  try {
+    const start = await worker.fetch(
+      new Request(`${publicBaseUrl}/auth/telegram/start`),
+      env,
+    );
+    assert.equal(start.status, 302);
+    const authorization = new URL(start.headers.get("Location"));
+    assert.equal(authorization.origin, "https://oauth.telegram.org");
+    assert.equal(authorization.searchParams.get("client_id"), botId);
+    assert.equal(authorization.searchParams.get("response_type"), "code");
+    assert.equal(authorization.searchParams.get("code_challenge_method"), "S256");
+    assert.ok(authorization.searchParams.get("code_challenge"));
+    assert.ok(authorization.searchParams.get("state"));
+    assert.ok(authorization.searchParams.get("nonce"));
+    assert.match(authorization.searchParams.get("scope"), /openid/);
+    assert.match(authorization.searchParams.get("scope"), /telegram:bot_access/);
+
+    const claims = {
+      iss: "https://oauth.telegram.org",
+      aud: botId,
+      sub: "12580",
+      id: 12580,
+      iat: Math.floor(Date.now() / 1000),
+      exp: Math.floor(Date.now() / 1000) + 3600,
+      nonce: authorization.searchParams.get("nonce"),
+      given_name: "Test",
+      preferred_username: "test_user",
+    };
+    const header = base64UrlEncode(JSON.stringify({ alg: "RS256", kid: "test-kid" }));
+    const payload = base64UrlEncode(JSON.stringify(claims));
+    const signingInput = `${header}.${payload}`;
+    const signature = new Uint8Array(await webcrypto.subtle.sign(
+      "RSASSA-PKCS1-v1_5",
+      keyPair.privateKey,
+      new TextEncoder().encode(signingInput),
+    ));
+    const idToken = `${signingInput}.${Buffer.from(signature).toString("base64url")}`;
+    globalThis.fetch = async (url, options) => {
+      if (String(url) === "https://oauth.telegram.org/token") {
+        assert.equal(
+          options.headers.Authorization,
+          `Basic ${Buffer.from(`${botId}:${clientSecret}`).toString("base64")}`,
+        );
+        const form = new URLSearchParams(options.body);
+        assert.equal(form.get("code_verifier"), DB.state.code_verifier);
+        assert.equal(form.get("redirect_uri"), `${publicBaseUrl}/auth/telegram/callback`);
+        return new Response(JSON.stringify({ id_token: idToken }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (String(url) === "https://oauth.telegram.org/.well-known/jwks.json") {
+        return new Response(JSON.stringify({ keys: [publicJwk] }), {
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    };
+
+    const callback = await worker.fetch(
+      new Request(
+        `${publicBaseUrl}/auth/telegram/callback?code=auth-code&state=${authorization.searchParams.get("state")}`,
+      ),
+      env,
+    );
+    assert.equal(callback.status, 303);
+    const returnUrl = new URL(callback.headers.get("Location"));
+    const ticket = new URLSearchParams(returnUrl.hash.slice(1)).get("telegram_ticket");
+    assert.ok(ticket);
+
+    const exchange = await worker.fetch(
+      new Request(`${publicBaseUrl}/api/auth/telegram/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticket }),
+      }),
+      env,
+    );
+    const session = await exchange.json();
+    assert.equal(exchange.status, 200);
+    assert.ok(session.init_data);
+
+    const balance = await worker.fetch(
+      new Request(`${publicBaseUrl}/api/me/balance`, {
+        headers: { "X-Telegram-Init-Data": session.init_data },
+      }),
+      env,
+    );
+    assert.equal(balance.status, 200);
+    assert.deepEqual(await balance.json(), { balance: 42 });
+
+    const replay = await worker.fetch(
+      new Request(`${publicBaseUrl}/api/auth/telegram/exchange`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ticket }),
+      }),
+      env,
+    );
+    assert.equal(replay.status, 401);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

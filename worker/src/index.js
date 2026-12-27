@@ -199,39 +199,249 @@ async function hashWebLoginCode(challengeId, code, botToken) {
   return digestHex(`${challengeId}:${code}:${botToken}`);
 }
 
-async function verifyTelegramLoginWidget(payload, botToken) {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
-    throw new Error("Telegram login ma’lumotlari noto‘g‘ri");
+function base64UrlEncode(bytes) {
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlDecode(value) {
+  const base64 = value.replace(/-/g, "+").replace(/_/g, "/");
+  const binary = atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, "="));
+  return Uint8Array.from(binary, character => character.charCodeAt(0));
+}
+
+function randomBase64Url(byteLength = 32) {
+  return base64UrlEncode(crypto.getRandomValues(new Uint8Array(byteLength)));
+}
+
+function telegramLoginRedirectUri(env) {
+  return new URL(
+    "/auth/telegram/callback",
+    env.PUBLIC_BASE_URL || "https://follow-buyurtma.updateinc.workers.dev",
+  ).toString();
+}
+
+function telegramLoginErrorPage() {
+  return new Response(`<!doctype html>
+    <html lang="uz"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+    <title>Kirish amalga oshmadi</title>
+    <body style="font:16px system-ui;background:#090b12;color:#f5f7ff;padding:32px">
+      <h1>Telegram orqali kirish amalga oshmadi</h1>
+      <p>Qaytadan urinib ko‘ring yoki Telegram ID orqali kod so‘rang.</p>
+      <a style="color:#35d7ff" href="/">Saytga qaytish</a>
+    </body></html>`, {
+    status: 400,
+    headers: {
+      "Content-Type": "text/html; charset=utf-8",
+      "Cache-Control": "no-store",
+      "Referrer-Policy": "no-referrer",
+    },
+  });
+}
+
+async function handleTelegramOAuthStart(request, env, db) {
+  if (!env.TELEGRAM_CLIENT_ID || !env.TELEGRAM_CLIENT_SECRET) {
+    return telegramLoginErrorPage();
   }
-  const hash = typeof payload.hash === "string" ? payload.hash.toLowerCase() : "";
-  const authDate = Number(payload.auth_date);
-  const telegramId = Number(payload.id);
-  if (!/^[a-f0-9]{64}$/.test(hash) ||
-      !Number.isSafeInteger(authDate) ||
-      Math.abs(Date.now() / 1000 - authDate) > 600 ||
-      !Number.isSafeInteger(telegramId) || telegramId < 1 ||
-      typeof payload.first_name !== "string" || payload.first_name.length > 64) {
-    throw new Error("Telegram login ma’lumotlari yaroqsiz yoki muddati tugagan");
+  const state = randomBase64Url();
+  const nonce = randomBase64Url();
+  const codeVerifier = randomBase64Url(48);
+  const codeChallenge = base64UrlEncode(
+    new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(codeVerifier))),
+  );
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+  await db.prepare(`
+    DELETE FROM telegram_oidc_states
+    WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')
+  `).run();
+  await db.prepare(`
+    DELETE FROM web_login_tickets
+    WHERE expires_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')
+  `).run();
+  await db.prepare(`
+    INSERT INTO telegram_oidc_states
+      (state_hash, nonce, code_verifier, created_at, expires_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).bind(
+    await digestHex(state),
+    nonce,
+    codeVerifier,
+    createdAt,
+    expiresAt,
+  ).run();
+
+  const authorizationUrl = new URL("https://oauth.telegram.org/auth");
+  authorizationUrl.search = new URLSearchParams({
+    client_id: env.TELEGRAM_CLIENT_ID,
+    redirect_uri: telegramLoginRedirectUri(env),
+    response_type: "code",
+    scope: "openid profile telegram:bot_access",
+    state,
+    nonce,
+    code_challenge: codeChallenge,
+    code_challenge_method: "S256",
+  }).toString();
+  return Response.redirect(authorizationUrl.toString(), 302);
+}
+
+async function verifyTelegramIdToken(idToken, clientId, expectedNonce) {
+  const parts = typeof idToken === "string" ? idToken.split(".") : [];
+  if (parts.length !== 3) throw new Error("Telegram ID token noto‘g‘ri");
+  let header;
+  let claims;
+  try {
+    header = JSON.parse(new TextDecoder().decode(base64UrlDecode(parts[0])));
+    claims = JSON.parse(new TextDecoder().decode(base64UrlDecode(parts[1])));
+  } catch {
+    throw new Error("Telegram ID token noto‘g‘ri");
   }
-  const dataCheckString = Object.entries(payload)
-    .filter(([key, value]) => key !== "hash" && value !== undefined && value !== null)
-    .sort(([left], [right]) => left.localeCompare(right))
-    .map(([key, value]) => `${key}=${String(value)}`)
-    .join("\n");
-  const secret = new Uint8Array(await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(botToken),
-  ));
-  const expectedHash = hex(await hmacSha256(secret, dataCheckString));
-  if (!constantTimeEqual(expectedHash, hash)) {
-    throw new Error("Telegram login imzosi noto‘g‘ri");
+  if (header.alg !== "RS256" || typeof header.kid !== "string") {
+    throw new Error("Telegram ID token imzo algoritmi qo‘llab-quvvatlanmaydi");
+  }
+  const keyResponse = await fetch("https://oauth.telegram.org/.well-known/jwks.json");
+  if (!keyResponse.ok) throw new Error("Telegram imzo kalitlarini olib bo‘lmadi");
+  const keySet = await keyResponse.json();
+  const jwk = keySet.keys?.find(key => key.kid === header.kid && key.kty === "RSA");
+  if (!jwk) throw new Error("Telegram imzo kaliti topilmadi");
+  const verificationKey = await crypto.subtle.importKey(
+    "jwk",
+    jwk,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["verify"],
+  );
+  const validSignature = await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    verificationKey,
+    base64UrlDecode(parts[2]),
+    new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
+  );
+  const audience = Array.isArray(claims.aud) ? claims.aud.map(String) : [String(claims.aud || "")];
+  const now = Math.floor(Date.now() / 1000);
+  const validAuthorizedParty = audience.length <= 1 || String(claims.azp || "") === String(clientId);
+  if (!validSignature ||
+      claims.iss !== "https://oauth.telegram.org" ||
+      !audience.includes(String(clientId)) ||
+      !validAuthorizedParty ||
+      !Number.isSafeInteger(claims.exp) || claims.exp <= now ||
+      !Number.isSafeInteger(claims.iat) || claims.iat < now - 600 || claims.iat > now + 60 ||
+      typeof claims.sub !== "string" ||
+      typeof claims.nonce !== "string" ||
+      !constantTimeEqual(claims.nonce, expectedNonce)) {
+    throw new Error("Telegram ID token tekshiruvidan o‘tmadi");
+  }
+  const id = Number(claims.id || claims.sub);
+  if (!Number.isSafeInteger(id) || id < 1) {
+    throw new Error("Telegram foydalanuvchi ID raqami noto‘g‘ri");
   }
   return {
-    id: telegramId,
-    first_name: payload.first_name,
-    ...(typeof payload.last_name === "string" ? { last_name: payload.last_name } : {}),
-    ...(typeof payload.username === "string" ? { username: payload.username } : {}),
+    id,
+    first_name: typeof claims.given_name === "string"
+      ? claims.given_name
+      : typeof claims.name === "string" ? claims.name : "",
+    ...(typeof claims.family_name === "string" ? { last_name: claims.family_name } : {}),
+    ...(typeof claims.preferred_username === "string"
+      ? { username: claims.preferred_username }
+      : {}),
   };
+}
+
+async function handleTelegramOAuthCallback(request, env, db) {
+  if (!env.TELEGRAM_CLIENT_ID || !env.TELEGRAM_CLIENT_SECRET) {
+    return telegramLoginErrorPage();
+  }
+  const callbackUrl = new URL(request.url);
+  const state = callbackUrl.searchParams.get("state") || "";
+  const authorizationCode = callbackUrl.searchParams.get("code") || "";
+  if (!state || !authorizationCode || callbackUrl.searchParams.has("error")) {
+    return telegramLoginErrorPage();
+  }
+  const stateHash = await digestHex(state);
+  const stateRow = await db.prepare(`
+    SELECT nonce, code_verifier FROM telegram_oidc_states
+    WHERE state_hash = ? AND consumed_at IS NULL AND expires_at > ?
+  `).bind(stateHash, new Date().toISOString()).first();
+  if (!stateRow) return telegramLoginErrorPage();
+  const consumed = await db.prepare(`
+    UPDATE telegram_oidc_states SET consumed_at = ?
+    WHERE state_hash = ? AND consumed_at IS NULL AND expires_at > ?
+  `).bind(new Date().toISOString(), stateHash, new Date().toISOString()).run();
+  if (consumed.meta.changes !== 1) return telegramLoginErrorPage();
+
+  try {
+    const form = new URLSearchParams({
+      grant_type: "authorization_code",
+      code: authorizationCode,
+      redirect_uri: telegramLoginRedirectUri(env),
+      client_id: env.TELEGRAM_CLIENT_ID,
+      code_verifier: stateRow.code_verifier,
+    });
+    const tokenResponse = await fetch("https://oauth.telegram.org/token", {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${btoa(`${env.TELEGRAM_CLIENT_ID}:${env.TELEGRAM_CLIENT_SECRET}`)}`,
+        "Content-Type": "application/x-www-form-urlencoded",
+      },
+      body: form.toString(),
+    });
+    if (!tokenResponse.ok) throw new Error(`Telegram token endpoint returned ${tokenResponse.status}`);
+    const tokenData = await tokenResponse.json();
+    const user = await verifyTelegramIdToken(
+      tokenData.id_token,
+      env.TELEGRAM_CLIENT_ID,
+      stateRow.nonce,
+    );
+    await ensureUser(db, user);
+    if (await isUserBanned(db, user.id)) return telegramLoginErrorPage();
+
+    const ticket = randomBase64Url();
+    const ticketHash = await digestHex(`${ticket}:${env.BOT_TOKEN}`);
+    const createdAt = new Date();
+    await db.prepare(`
+      INSERT INTO web_login_tickets (ticket_hash, init_data, expires_at)
+      VALUES (?, ?, ?)
+    `).bind(
+      ticketHash,
+      await createWebLoginInitData(user, env.BOT_TOKEN),
+      new Date(createdAt.getTime() + 60 * 1000).toISOString(),
+    ).run();
+    const returnUrl = new URL("/", env.PUBLIC_BASE_URL || "https://follow-buyurtma.updateinc.workers.dev");
+    returnUrl.hash = new URLSearchParams({ telegram_ticket: ticket }).toString();
+    return Response.redirect(returnUrl.toString(), 303);
+  } catch (error) {
+    console.error("Telegram OAuth callback failed", error);
+    return telegramLoginErrorPage();
+  }
+}
+
+async function handleTelegramOAuthTicketExchange(request, env, db) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "Kirish tasdiqnomasi noto‘g‘ri" }, 400);
+  }
+  const ticket = typeof body?.ticket === "string" ? body.ticket : "";
+  if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
+    return json({ error: "Kirish tasdiqnomasi noto‘g‘ri" }, 400);
+  }
+  const ticketHash = await digestHex(`${ticket}:${env.BOT_TOKEN}`);
+  const result = await db.prepare(`
+    UPDATE web_login_tickets SET consumed_at = ?
+    WHERE ticket_hash = ? AND consumed_at IS NULL AND expires_at > ?
+    RETURNING init_data
+  `).bind(
+    new Date().toISOString(),
+    ticketHash,
+    new Date().toISOString(),
+  ).first();
+  if (!result?.init_data) {
+    return json({ error: "Kirish tasdiqnomasi eskirgan yoki ishlatilgan" }, 401);
+  }
+  return json({ init_data: result.init_data });
 }
 
 function requireApiSecret(request, env) {
@@ -3084,15 +3294,17 @@ async function handleRequest(request, env) {
 
   if (path === "/api/auth/config") {
     if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
-    try {
-      const bot = env.BOT_USERNAME
-        ? { username: env.BOT_USERNAME.replace(/^@/, "") }
-        : await telegramApi(env, "getMe", {});
-      return json({ bot_username: bot.username || "" });
-    } catch (error) {
-      console.error("Telegram login configuration lookup failed", error);
-      return json({ error: "Telegram login sozlamalarini olib bo‘lmadi" }, 503);
-    }
+    return json({
+      telegram_oauth_ready: Boolean(env.TELEGRAM_CLIENT_ID && env.TELEGRAM_CLIENT_SECRET),
+    });
+  }
+  if (path === "/auth/telegram/start") {
+    if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+    return handleTelegramOAuthStart(request, env, db);
+  }
+  if (path === "/auth/telegram/callback") {
+    if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+    return handleTelegramOAuthCallback(request, env, db);
   }
   if (path === "/api/auth/request-code") {
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
@@ -3102,9 +3314,9 @@ async function handleRequest(request, env) {
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
     return handleWebLoginCodeVerification(request, env, db);
   }
-  if (path === "/api/auth/telegram") {
+  if (path === "/api/auth/telegram/exchange") {
     if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-    return handleTelegramWidgetLogin(request, env, db);
+    return handleTelegramOAuthTicketExchange(request, env, db);
   }
 
   if (path === "/api/admin/me/ai-chat") {

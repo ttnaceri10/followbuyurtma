@@ -128,10 +128,11 @@ let languageObserver = null;
 let spinnerTicket = new URLSearchParams(window.location.search).get("spinner_ticket") || "";
 let webLoginChallenge = "";
 let webLoginError = "";
-let telegramLoginWidgetError = "";
 let webLoginBusy = false;
-let telegramLoginWidgetLoading = false;
-let telegramLoginBotUsername = "";
+let telegramOAuthReady = false;
+let telegramOAuthLoading = false;
+let telegramOAuthChecked = false;
+let telegramOAuthError = "Telegram orqali kirish sozlamalari tekshirilmoqda.";
 
 async function api(path, options = {}) {
   initData = readInitData() || initData;
@@ -2558,10 +2559,11 @@ function renderWebLogin() {
     : `
       <div class="telegram-login-option">
         <p>Telegram hisobingiz orqali xavfsiz kiring.</p>
-        <div id="telegramLoginWidget"></div>
-        <p class="web-login-hint telegram-login-status" aria-live="polite">
-          ${escapeHtml(telegramLoginWidgetError)}
-        </p>
+        <button class="primary-button telegram-login-button" type="button"
+          data-start-telegram-login ${telegramOAuthReady ? "" : "disabled"}>
+          Telegram orqali kirish
+        </button>
+        <p class="web-login-hint telegram-login-status" aria-live="polite">${escapeHtml(telegramOAuthError)}</p>
       </div>
       <div class="web-login-divider"><span>yoki</span></div>
       <form class="web-login-request-form">
@@ -2673,56 +2675,33 @@ function bindWebLoginForms() {
     webLoginError = "";
     render();
   });
-  if (!webLoginChallenge) void loadTelegramLoginWidget();
+  page.querySelector("[data-start-telegram-login]")?.addEventListener("click", () => {
+    window.location.assign("/auth/telegram/start");
+  });
+  if (!webLoginChallenge) void loadTelegramOAuthConfig();
 }
 
-async function loadTelegramLoginWidget() {
-  const container = page.querySelector("#telegramLoginWidget");
-  if (!container || container.dataset.widgetLoaded === "true" || telegramLoginWidgetLoading) return;
-  if (!telegramLoginBotUsername) {
-    telegramLoginWidgetLoading = true;
-    try {
-      const response = await fetch("/api/auth/config");
-      const config = await response.json();
-      if (!response.ok || !config.bot_username) {
-        throw new Error(config.error || "Telegram login tugmasini yuklab bo‘lmadi.");
-      }
-      telegramLoginBotUsername = config.bot_username;
-    } catch (error) {
-      telegramLoginWidgetError = error.message;
-      const status = page.querySelector(".telegram-login-status");
-      if (status) status.textContent = telegramLoginWidgetError;
-      return;
-    } finally {
-      telegramLoginWidgetLoading = false;
-    }
+async function loadTelegramOAuthConfig() {
+  if (telegramOAuthChecked || telegramOAuthLoading) return;
+  telegramOAuthLoading = true;
+  try {
+    const response = await fetch("/api/auth/config");
+    const config = await response.json();
+    if (!response.ok) throw new Error(config.error || "Telegram sozlamalarini olib bo‘lmadi.");
+    telegramOAuthReady = config.telegram_oauth_ready === true;
+    telegramOAuthError = telegramOAuthReady
+      ? ""
+      : "Telegram OAuth uchun Worker Secret sozlanmagan. Hozircha kod orqali kiring.";
+  } catch (error) {
+    telegramOAuthError = error.message;
+  } finally {
+    telegramOAuthLoading = false;
+    telegramOAuthChecked = true;
+    const button = page.querySelector("[data-start-telegram-login]");
+    if (button) button.disabled = !telegramOAuthReady;
+    const status = page.querySelector(".telegram-login-status");
+    if (status) status.textContent = telegramOAuthError;
   }
-  const currentContainer = page.querySelector("#telegramLoginWidget");
-  if (!currentContainer || currentContainer.dataset.widgetLoaded === "true") return;
-  window.onTelegramAuth = async telegramUser => {
-    webLoginBusy = true;
-    webLoginError = "";
-    render();
-    try {
-      const result = await webAuthRequest("/api/auth/telegram", telegramUser);
-      await finishWebLogin(result.init_data);
-    } catch (error) {
-      webLoginError = error.message;
-    } finally {
-      webLoginBusy = false;
-      render();
-    }
-  };
-  const script = document.createElement("script");
-  script.async = true;
-  script.src = "https://telegram.org/js/telegram-widget.js?22";
-  script.dataset.telegramLogin = telegramLoginBotUsername;
-  script.dataset.size = "large";
-  script.dataset.userpic = "false";
-  script.dataset.requestAccess = "write";
-  script.dataset.onauth = "onTelegramAuth(user)";
-  currentContainer.dataset.widgetLoaded = "true";
-  currentContainer.replaceChildren(script);
 }
 
 function render() {
@@ -5749,6 +5728,17 @@ document.getElementById("webSignOut")?.addEventListener("click", () => {
 });
 
 async function start() {
+  const ticket = new URLSearchParams(window.location.hash.slice(1)).get("telegram_ticket");
+  if (ticket) {
+    window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    try {
+      const result = await webAuthRequest("/api/auth/telegram/exchange", { ticket });
+      await finishWebLogin(result.init_data);
+      return;
+    } catch (error) {
+      webLoginError = error.message;
+    }
+  }
   for (let attempt = 0; attempt < 10 && !initData; attempt += 1) {
     await new Promise(resolve => setTimeout(resolve, 50));
     initData = readInitData();

@@ -93,9 +93,11 @@ Telegram Mini App: `https://follow-buyurtma.updateinc.workers.dev/miniapp/`
 
 Worker domenining asosiy sahifasi Mini App'ni oddiy brauzerda ham ochadi. Foydalanuvchi Telegram Login tugmasidan yoki Telegram ID'siga yuborilgan 5 xonali bir martalik koddan foydalanishi mumkin. Kod olish uchun foydalanuvchi avval botga `/start` yuborgan bo‘lishi kerak.
 
-Login widget ishlashi uchun BotFather'da bot domenini Worker domeniga (`follow-buyurtma.updateinc.workers.dev`) sozlang. Telegram Login va kod orqali tasdiqlash muvaffaqiyatli bo‘lgach, server imzolagan sessiya Mini App API'larida Telegram `initData` kabi tekshiriladi; Telegram ID'ni klientdan yuborishning o‘zi autentifikatsiya hisoblanmaydi.
+Telegram OAuth ishlashi uchun BotFather'dagi **Login Widget → Allowed URLs** bo‘limiga sayt manzilini (`https://follow-buyurtma.updateinc.workers.dev`) va qaytish manzilini (`https://follow-buyurtma.updateinc.workers.dev/auth/telegram/callback`) qo‘shing. Client ID maxfiy emas; uni Cloudflare Worker’da `TELEGRAM_CLIENT_ID` nomi bilan **Variable** sifatida saqlang. Client Secret’ni **Workers & Pages → follow-buyurtma → Settings → Variables and Secrets** bo‘limida `TELEGRAM_CLIENT_SECRET` nomi bilan **Secret** sifatida saqlang; uni repozitoriyga yoki `.env` fayliga yozmang. Chatga oldin yuborilgan qiymatni bekor qilib, yangisini yarating.
 
-5 xonali kod 10 daqiqa amal qiladi, 5 marta xato urinishdan keyin bekor bo‘ladi. Bir Telegram ID uchun kodni 60 soniyada bir marta va soatiga 3 martagacha, bitta IP manzildan esa soatiga 10 martagacha so‘rash mumkin. Web sessiya 24 soat amal qiladi. Yangi jadvalni yaratish uchun `migrations/0028_web_login.sql` migratsiyasini masofadan qo‘llang.
+OAuth orqali kirishda `state`, `nonce` va PKCE ishlatiladi; ID token imzosi, manbasi, qabul qiluvchisi va amal qilish muddati serverda tekshiriladi. Muvaffaqiyatli kirgach, bir martalik tasdiqnoma orqali Mini App uchun server imzolagan sessiya beriladi. Telegram ID’ni yolg‘iz yuborish tasdiqlash hisoblanmaydi.
+
+5 xonali kod 10 daqiqa amal qiladi, 5 marta xato urinishdan keyin bekor bo‘ladi. Bir Telegram ID uchun kodni 60 soniyada bir marta va soatiga 3 martagacha, bitta IP manzildan esa soatiga 10 martagacha so‘rash mumkin. Web sessiya 24 soat amal qiladi. Yangi jadvallarni yaratish uchun `migrations/0028_web_login.sql` va `migrations/0029_telegram_oidc.sql` migratsiyalarini masofadan qo‘llang.
 
 ## API himoyasi
 

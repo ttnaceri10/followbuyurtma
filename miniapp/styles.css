@@ -444,7 +444,7 @@ body.auth-required .shell {
 .web-login-description, .web-login-security, .web-login-hint,
 .telegram-login-option > p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
 .telegram-login-option { display: grid; justify-items: center; gap: 10px; text-align: center; }
-.telegram-login-option iframe { max-width: 100%; }
+.telegram-login-button { width: min(100%, 300px); }
 .web-login-divider { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
 .web-login-divider::before, .web-login-divider::after { height: 1px; flex: 1; background: var(--line); content: ""; }
 .web-login-request-form, .web-login-verify-form { display: grid; gap: 11px; }
