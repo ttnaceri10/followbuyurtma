@@ -396,3 +396,62 @@ th { color: var(--muted); font-weight: 700; }
   .admin-shortcuts { grid-template-columns: 1fr; }
   .admin-order-details { grid-template-columns: 1fr; }
 }
+
+.web-sign-out {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 7px 10px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+.web-sign-out[hidden] { display: none; }
+body.auth-required { padding-bottom: env(safe-area-inset-bottom); }
+body.auth-required .shell > header,
+body.auth-required .bottom-nav { display: none; }
+body.auth-required .shell {
+  display: grid;
+  min-height: 100vh;
+  min-height: 100dvh;
+  align-items: center;
+  padding: 24px 16px;
+}
+.web-login-page { display: grid; width: min(100%, 460px); gap: 18px; margin: auto; }
+.web-login-brand { display: flex; align-items: center; gap: 12px; }
+.web-login-brand h2 { margin: 4px 0 0; font-size: 22px; }
+.web-login-mark {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border: 1px solid rgba(53,215,255,.28);
+  border-radius: 15px;
+  background: rgba(53,215,255,.08);
+  color: var(--cyan);
+  font-weight: 900;
+}
+.web-login-card {
+  display: grid;
+  gap: 15px;
+  padding: 22px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: linear-gradient(145deg, rgba(53,215,255,.06), var(--card) 45%);
+  box-shadow: 0 22px 70px rgba(0,0,0,.3);
+}
+.web-login-card h3 { margin: 0; font-size: 18px; }
+.web-login-description, .web-login-security, .web-login-hint,
+.telegram-login-option > p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.telegram-login-option { display: grid; justify-items: center; gap: 10px; text-align: center; }
+.telegram-login-option iframe { max-width: 100%; }
+.web-login-divider { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12px; }
+.web-login-divider::before, .web-login-divider::after { height: 1px; flex: 1; background: var(--line); content: ""; }
+.web-login-request-form, .web-login-verify-form { display: grid; gap: 11px; }
+.web-login-message { padding: 11px 12px; border: 1px solid var(--line); border-radius: 11px; font-size: 13px; line-height: 1.45; }
+.web-login-message.error { border-color: rgba(255,138,152,.35); color: var(--danger); }
+.web-login-security { text-align: center; }
+@media (max-width: 440px) {
+  .web-login-card { padding: 18px; }
+  .web-login-brand h2 { font-size: 20px; }
+}

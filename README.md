@@ -6,7 +6,7 @@ O'zbekcha Telegram bot va Mini App. Python backend: FastAPI + aiogram; bazani SQ
 
 Production backend Cloudflare Workers va D1'dan foydalanadi:
 
-- Worker: `https://follow-buyurtma.updbackend.workers.dev`
+- Worker va sayt: `https://follow-buyurtma.updateinc.workers.dev`
 - D1: `follow-buyurtma-db`
 - Migratsiya: `npx wrangler d1 migrations apply follow-buyurtma-db --remote`
 - Deploy: `npm run deploy`
@@ -32,7 +32,7 @@ npm run dev
 Python botni D1 bilan boglash uchun `.env`ga quyidagini qo'shing:
 
 ```env
-D1_API_URL=https://follow-buyurtma.updbackend.workers.dev
+D1_API_URL=https://follow-buyurtma.updateinc.workers.dev
 API_SECRET=<Worker API_SECRET qiymati>
 ```
 
@@ -86,11 +86,20 @@ $env:API_SECRET="..."
 python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
-Mini App: `https://domain/miniapp/`
+Sayt: `https://follow-buyurtma.updateinc.workers.dev/`
+Telegram Mini App: `https://follow-buyurtma.updateinc.workers.dev/miniapp/`
+
+## Saytga Telegram orqali kirish
+
+Worker domenining asosiy sahifasi Mini App'ni oddiy brauzerda ham ochadi. Foydalanuvchi Telegram Login tugmasidan yoki Telegram ID'siga yuborilgan 5 xonali bir martalik koddan foydalanishi mumkin. Kod olish uchun foydalanuvchi avval botga `/start` yuborgan bo‘lishi kerak.
+
+Login widget ishlashi uchun BotFather'da bot domenini Worker domeniga (`follow-buyurtma.updateinc.workers.dev`) sozlang. Telegram Login va kod orqali tasdiqlash muvaffaqiyatli bo‘lgach, server imzolagan sessiya Mini App API'larida Telegram `initData` kabi tekshiriladi; Telegram ID'ni klientdan yuborishning o‘zi autentifikatsiya hisoblanmaydi.
+
+5 xonali kod 10 daqiqa amal qiladi, 5 marta xato urinishdan keyin bekor bo‘ladi. Bir Telegram ID uchun kodni 60 soniyada bir marta va soatiga 3 martagacha, bitta IP manzildan esa soatiga 10 martagacha so‘rash mumkin. Web sessiya 24 soat amal qiladi. Yangi jadvalni yaratish uchun `migrations/0028_web_login.sql` migratsiyasini masofadan qo‘llang.
 
 ## API himoyasi
 
-Admin API `X-API-Secret` headerini `API_SECRET` bilan tekshiradi. Mini App faqat Telegram `X-Telegram-Init-Data` imzosini tekshiradi.
+Admin API `X-API-Secret` headerini `API_SECRET` bilan tekshiradi. Mini App `X-Telegram-Init-Data` headeridagi Telegram imzosini tekshiradi; web kirishda esa server imzolagan, shu formatdagi sessiya ishlatiladi.
 
 ## UPcoin API: avtomatik o'tkazma
 

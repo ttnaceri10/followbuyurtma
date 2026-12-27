@@ -168,6 +168,72 @@ async function verifyTelegramInitData(initData, botToken) {
   return user;
 }
 
+async function digestHex(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return hex(new Uint8Array(digest));
+}
+
+async function createWebLoginInitData(user, botToken) {
+  const authDate = String(Math.floor(Date.now() / 1000));
+  const telegramUser = {
+    id: user.id,
+    first_name: user.first_name || "",
+    ...(user.last_name ? { last_name: user.last_name } : {}),
+    ...(user.username ? { username: user.username } : {}),
+    ...(user.language_code ? { language_code: user.language_code } : {}),
+  };
+  const params = new URLSearchParams({
+    auth_date: authDate,
+    user: JSON.stringify(telegramUser),
+  });
+  const dataCheckString = [...params.entries()]
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}=${value}`)
+    .join("\n");
+  const secret = await hmacSha256(new TextEncoder().encode("WebAppData"), botToken);
+  params.set("hash", hex(await hmacSha256(secret, dataCheckString)));
+  return params.toString();
+}
+
+async function hashWebLoginCode(challengeId, code, botToken) {
+  return digestHex(`${challengeId}:${code}:${botToken}`);
+}
+
+async function verifyTelegramLoginWidget(payload, botToken) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw new Error("Telegram login ma’lumotlari noto‘g‘ri");
+  }
+  const hash = typeof payload.hash === "string" ? payload.hash.toLowerCase() : "";
+  const authDate = Number(payload.auth_date);
+  const telegramId = Number(payload.id);
+  if (!/^[a-f0-9]{64}$/.test(hash) ||
+      !Number.isSafeInteger(authDate) ||
+      Math.abs(Date.now() / 1000 - authDate) > 600 ||
+      !Number.isSafeInteger(telegramId) || telegramId < 1 ||
+      typeof payload.first_name !== "string" || payload.first_name.length > 64) {
+    throw new Error("Telegram login ma’lumotlari yaroqsiz yoki muddati tugagan");
+  }
+  const dataCheckString = Object.entries(payload)
+    .filter(([key, value]) => key !== "hash" && value !== undefined && value !== null)
+    .sort(([left], [right]) => left.localeCompare(right))
+    .map(([key, value]) => `${key}=${String(value)}`)
+    .join("\n");
+  const secret = new Uint8Array(await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(botToken),
+  ));
+  const expectedHash = hex(await hmacSha256(secret, dataCheckString));
+  if (!constantTimeEqual(expectedHash, hash)) {
+    throw new Error("Telegram login imzosi noto‘g‘ri");
+  }
+  return {
+    id: telegramId,
+    first_name: payload.first_name,
+    ...(typeof payload.last_name === "string" ? { last_name: payload.last_name } : {}),
+    ...(typeof payload.username === "string" ? { username: payload.username } : {}),
+  };
+}
+
 function requireApiSecret(request, env) {
   const supplied = request.headers.get("X-API-Secret");
   if (!env.API_SECRET || !supplied || !constantTimeEqual(supplied, env.API_SECRET)) {
@@ -619,6 +685,173 @@ async function getActiveMiniAppUser(request, env, db) {
     throw authError("Foydalanuvchi bloklangan yoki o'chirilgan", 403);
   }
   return user;
+}
+
+async function handleWebLoginCodeRequest(request, env, db) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "So‘rov ma’lumotlari noto‘g‘ri" }, 400);
+  }
+  const telegramId = Number(body?.telegram_id);
+  if (!Number.isSafeInteger(telegramId) || telegramId < 1) {
+    return json({ error: "Telegram ID raqamini to‘g‘ri kiriting" }, 400);
+  }
+  const user = await db.prepare(
+    "SELECT status FROM users WHERE telegram_id = ?",
+  ).bind(telegramId).first();
+  if (!user) {
+    return json({ error: "Profil topilmadi. Avval botga /start yuboring." }, 404);
+  }
+  if (user.status !== "active") {
+    return json({ error: "Bu profilga kirish mumkin emas" }, 403);
+  }
+
+  const challengeId = crypto.randomUUID();
+  const code = String(crypto.getRandomValues(new Uint32Array(1))[0] % 100000).padStart(5, "0");
+  const codeHash = await hashWebLoginCode(challengeId, code, env.BOT_TOKEN);
+  const now = new Date();
+  const createdAt = now.toISOString();
+  const expiresAt = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+  const rawIp = request.headers.get("CF-Connecting-IP");
+  const ipHash = rawIp ? await digestHex(`${rawIp}:${env.BOT_TOKEN}`) : null;
+  await db.prepare(`
+    DELETE FROM web_login_challenges
+    WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 day')
+  `).run();
+  const inserted = await db.prepare(`
+    INSERT INTO web_login_challenges
+      (id, telegram_id, code_hash, created_at, expires_at, request_ip_hash)
+    SELECT ?, ?, ?, ?, ?, ?
+    WHERE NOT EXISTS (
+      SELECT 1 FROM web_login_challenges
+      WHERE telegram_id = ?
+        AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-60 seconds')
+    )
+    AND (
+      SELECT COUNT(*) FROM web_login_challenges
+      WHERE telegram_id = ?
+        AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')
+    ) < 3
+    AND (
+      ? IS NULL
+      OR (
+        SELECT COUNT(*) FROM web_login_challenges
+        WHERE request_ip_hash = ?
+          AND created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour')
+      ) < 10
+    )
+  `).bind(
+    challengeId,
+    telegramId,
+    codeHash,
+    createdAt,
+    expiresAt,
+    ipHash,
+    telegramId,
+    telegramId,
+    ipHash,
+    ipHash,
+  ).run();
+  if (inserted.meta.changes !== 1) {
+    return json({ error: "Juda ko‘p so‘rov yuborildi. Keyinroq qayta urinib ko‘ring." }, 429);
+  }
+
+  try {
+    await telegramApi(env, "sendMessage", {
+      chat_id: telegramId,
+      text: `Follow Buyurtma saytiga kirish kodi: ${code}\nKod 10 daqiqa amal qiladi. Uni hech kimga bermang.`,
+    });
+  } catch (error) {
+    await db.prepare(`
+      UPDATE web_login_challenges SET consumed_at = ?
+      WHERE id = ? AND consumed_at IS NULL
+    `).bind(new Date().toISOString(), challengeId).run();
+    console.error("Web login code delivery failed", error);
+    if (error.telegramErrorCode === 403) {
+      return json({ error: "Bot sizga xabar yubora olmadi. Botni ochib /start bosing." }, 400);
+    }
+    return json({ error: "Tasdiqlash kodini yuborib bo‘lmadi. Keyinroq qayta urinib ko‘ring." }, 502);
+  }
+  return json({ challenge_id: challengeId, expires_in: 600 });
+}
+
+async function handleWebLoginCodeVerification(request, env, db) {
+  let body;
+  try {
+    body = await request.json();
+  } catch {
+    return json({ error: "So‘rov ma’lumotlari noto‘g‘ri" }, 400);
+  }
+  const challengeId = typeof body?.challenge_id === "string" ? body.challenge_id : "";
+  const code = typeof body?.code === "string" ? body.code : "";
+  if (!/^[\da-f-]{36}$/i.test(challengeId) || !/^\d{5}$/.test(code)) {
+    return json({ error: "Tasdiqlash kodi noto‘g‘ri" }, 400);
+  }
+  const challenge = await db.prepare(`
+    SELECT telegram_id, code_hash, expires_at, consumed_at, attempts
+    FROM web_login_challenges WHERE id = ?
+  `).bind(challengeId).first();
+  if (!challenge || challenge.consumed_at ||
+      challenge.expires_at <= new Date().toISOString() ||
+      Number(challenge.attempts) >= 5) {
+    return json({ error: "Kod eskirgan yoki bekor qilingan. Yangi kod so‘rang." }, 400);
+  }
+
+  const suppliedHash = await hashWebLoginCode(challengeId, code, env.BOT_TOKEN);
+  if (!constantTimeEqual(suppliedHash, challenge.code_hash)) {
+    await db.prepare(`
+      UPDATE web_login_challenges
+      SET attempts = attempts + 1,
+          consumed_at = CASE WHEN attempts + 1 >= 5 THEN ? ELSE consumed_at END
+      WHERE id = ? AND consumed_at IS NULL AND attempts < 5
+    `).bind(new Date().toISOString(), challengeId).run();
+    return json({ error: "Tasdiqlash kodi noto‘g‘ri" }, 401);
+  }
+
+  const consumed = await db.prepare(`
+    UPDATE web_login_challenges SET consumed_at = ?
+    WHERE id = ? AND code_hash = ? AND consumed_at IS NULL
+      AND expires_at > ? AND attempts < 5
+  `).bind(
+    new Date().toISOString(),
+    challengeId,
+    suppliedHash,
+    new Date().toISOString(),
+  ).run();
+  if (consumed.meta.changes !== 1) {
+    return json({ error: "Kod ishlatilgan yoki muddati tugagan. Yangi kod so‘rang." }, 409);
+  }
+
+  const user = await db.prepare(`
+    SELECT telegram_id AS id, first_name, username, status
+    FROM users WHERE telegram_id = ?
+  `).bind(challenge.telegram_id).first();
+  if (!user || user.status !== "active") {
+    return json({ error: "Bu profilga kirish mumkin emas" }, 403);
+  }
+  return json({ init_data: await createWebLoginInitData(user, env.BOT_TOKEN) });
+}
+
+async function handleTelegramWidgetLogin(request, env, db) {
+  let payload;
+  try {
+    payload = await request.json();
+  } catch {
+    return json({ error: "Telegram login ma’lumotlari noto‘g‘ri" }, 400);
+  }
+  let user;
+  try {
+    user = await verifyTelegramLoginWidget(payload, env.BOT_TOKEN);
+  } catch (error) {
+    return json({ error: error.message }, 401);
+  }
+  await ensureUser(db, user);
+  if (await isUserBanned(db, user.id)) {
+    return json({ error: "Bu profilga kirish mumkin emas" }, 403);
+  }
+  return json({ init_data: await createWebLoginInitData(user, env.BOT_TOKEN) });
 }
 
 async function decideUpcoinRequest(db, requestId, decision, adminId) {
@@ -2841,10 +3074,37 @@ async function handleRequest(request, env) {
   if (request.method === "OPTIONS") {
     return new Response(null, { status: 204, headers: corsHeaders });
   }
+  if (path === "/health") {
+    return json({ ok: true, backend: "cloudflare-d1" });
+  }
+  if (path === "/") {
+    return env.ASSETS.fetch(new Request(new URL("/", request.url), request));
+  }
   if (!db) return json({ error: "D1 database sozlanmagan" }, 503);
 
-  if (path === "/" || path === "/health") {
-    return json({ ok: true, backend: "cloudflare-d1" });
+  if (path === "/api/auth/config") {
+    if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+    try {
+      const bot = env.BOT_USERNAME
+        ? { username: env.BOT_USERNAME.replace(/^@/, "") }
+        : await telegramApi(env, "getMe", {});
+      return json({ bot_username: bot.username || "" });
+    } catch (error) {
+      console.error("Telegram login configuration lookup failed", error);
+      return json({ error: "Telegram login sozlamalarini olib bo‘lmadi" }, 503);
+    }
+  }
+  if (path === "/api/auth/request-code") {
+    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+    return handleWebLoginCodeRequest(request, env, db);
+  }
+  if (path === "/api/auth/verify-code") {
+    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+    return handleWebLoginCodeVerification(request, env, db);
+  }
+  if (path === "/api/auth/telegram") {
+    if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+    return handleTelegramWidgetLogin(request, env, db);
   }
 
   if (path === "/api/admin/me/ai-chat") {

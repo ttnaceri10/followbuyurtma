@@ -5,6 +5,14 @@ let tg = window.Telegram?.WebApp;
 tg?.ready();
 tg?.expand();
 
+const WEB_SESSION_KEY = "followbuyurtma.web_session";
+let webSession = "";
+try {
+  webSession = window.localStorage.getItem(WEB_SESSION_KEY) || "";
+} catch {
+  webSession = "";
+}
+
 function readInitData() {
   tg = window.Telegram?.WebApp || tg;
   if (typeof tg?.initData === "string" && tg.initData) return tg.initData;
@@ -16,7 +24,7 @@ function readInitData() {
     const value = params.get("tgWebAppData");
     if (value) return value;
   }
-  return "";
+  return webSession;
 }
 
 let initData = readInitData();
@@ -118,6 +126,12 @@ let realtimeConnecting = false;
 let realtimeStopped = false;
 let languageObserver = null;
 let spinnerTicket = new URLSearchParams(window.location.search).get("spinner_ticket") || "";
+let webLoginChallenge = "";
+let webLoginError = "";
+let telegramLoginWidgetError = "";
+let webLoginBusy = false;
+let telegramLoginWidgetLoading = false;
+let telegramLoginBotUsername = "";
 
 async function api(path, options = {}) {
   initData = readInitData() || initData;
@@ -136,6 +150,15 @@ async function api(path, options = {}) {
     data = {};
   }
   if (!response.ok) {
+    if (response.status === 401 && webSession && initData === webSession) {
+      webSession = "";
+      initData = "";
+      try {
+        window.localStorage.removeItem(WEB_SESSION_KEY);
+      } catch {
+        // The expired token is ignored for the rest of this page session.
+      }
+    }
     const error = new Error(
       data.error || data.detail || `Server xatosi (${response.status})`,
     );
@@ -2514,6 +2537,194 @@ function renderAdminPanel() {
   `;
 }
 
+function renderWebLogin() {
+  const message = webLoginError
+    ? `<div class="web-login-message error" role="alert">${escapeHtml(webLoginError)}</div>`
+    : "";
+  const codeStep = webLoginChallenge
+    ? `
+      <form class="web-login-verify-form">
+        <p class="web-login-hint">Telegram hisobingizga 5 xonali kod yuborildi.</p>
+        <label class="field"><span>Tasdiqlash kodi</span>
+          <input name="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+            pattern="[0-9]{5}" maxlength="5" placeholder="00000" required>
+        </label>
+        <button class="primary-button" type="submit" ${webLoginBusy ? "disabled" : ""}>
+          ${webLoginBusy ? "Tekshirilmoqda..." : "Tasdiqlash va kirish"}
+        </button>
+        <button class="secondary-button" type="button" data-web-login-back>Orqaga</button>
+      </form>
+    `
+    : `
+      <div class="telegram-login-option">
+        <p>Telegram hisobingiz orqali xavfsiz kiring.</p>
+        <div id="telegramLoginWidget"></div>
+        <p class="web-login-hint telegram-login-status" aria-live="polite">
+          ${escapeHtml(telegramLoginWidgetError)}
+        </p>
+      </div>
+      <div class="web-login-divider"><span>yoki</span></div>
+      <form class="web-login-request-form">
+        <label class="field"><span>Telegram ID</span>
+          <input name="telegram_id" type="text" inputmode="numeric" autocomplete="off"
+            pattern="[0-9]+" placeholder="Masalan: 12580" required>
+        </label>
+        <button class="primary-button" type="submit" ${webLoginBusy ? "disabled" : ""}>
+          ${webLoginBusy ? "Kod yuborilmoqda..." : "5 xonali kod yuborish"}
+        </button>
+        <p class="web-login-hint">Kod bot orqali yuboriladi. Botda avval /start bosilgan bo‘lishi kerak.</p>
+      </form>
+    `;
+  return `
+    <section class="web-login-page">
+      <div class="web-login-brand">
+        <span class="web-login-mark">FB</span>
+        <div><p class="eyebrow">FOLLOW BUYURTMA</p><h2>Hisobingizga kiring</h2></div>
+      </div>
+      <section class="web-login-card">
+        <h3>Telegram orqali kirish</h3>
+        <p class="web-login-description">Telegram hisobingiz bilan yoki Telegram ID’ingizga yuborilgan kod yordamida kiring.</p>
+        ${message}
+        ${codeStep}
+        <p class="web-login-security">Tasdiqlash kodini hech kimga bermang.</p>
+      </section>
+    </section>
+  `;
+}
+
+async function webAuthRequest(path, body) {
+  const response = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    data = {};
+  }
+  if (!response.ok) {
+    throw new Error(data.error || `Server xatosi (${response.status})`);
+  }
+  return data;
+}
+
+async function finishWebLogin(sessionInitData) {
+  webSession = sessionInitData;
+  initData = sessionInitData;
+  webLoginChallenge = "";
+  webLoginError = "";
+  try {
+    window.localStorage.setItem(WEB_SESSION_KEY, sessionInitData);
+  } catch {
+    webLoginError = "Brauzer sessiyani saqlay olmadi. Brauzer sozlamalarida saqlashga ruxsat bering.";
+    webSession = "";
+    initData = "";
+    render();
+    return;
+  }
+  await start();
+}
+
+async function requestWebLoginCode(telegramId) {
+  webLoginBusy = true;
+  webLoginError = "";
+  render();
+  try {
+    const result = await webAuthRequest("/api/auth/request-code", { telegram_id: telegramId });
+    webLoginChallenge = result.challenge_id;
+  } catch (error) {
+    webLoginError = error.message;
+  } finally {
+    webLoginBusy = false;
+    render();
+  }
+}
+
+function bindWebLoginForms() {
+  page.querySelector(".web-login-request-form")?.addEventListener("submit", event => {
+    event.preventDefault();
+    const formData = new FormData(event.currentTarget);
+    const telegramId = String(formData.get("telegram_id") || "").trim();
+    void requestWebLoginCode(telegramId);
+  });
+  page.querySelector(".web-login-verify-form")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const code = String(new FormData(event.currentTarget).get("code") || "").trim();
+    webLoginBusy = true;
+    webLoginError = "";
+    render();
+    try {
+      const result = await webAuthRequest("/api/auth/verify-code", {
+        challenge_id: webLoginChallenge,
+        code,
+      });
+      await finishWebLogin(result.init_data);
+    } catch (error) {
+      webLoginError = error.message;
+    } finally {
+      webLoginBusy = false;
+      render();
+    }
+  });
+  page.querySelector("[data-web-login-back]")?.addEventListener("click", () => {
+    webLoginChallenge = "";
+    webLoginError = "";
+    render();
+  });
+  if (!webLoginChallenge) void loadTelegramLoginWidget();
+}
+
+async function loadTelegramLoginWidget() {
+  const container = page.querySelector("#telegramLoginWidget");
+  if (!container || container.dataset.widgetLoaded === "true" || telegramLoginWidgetLoading) return;
+  if (!telegramLoginBotUsername) {
+    telegramLoginWidgetLoading = true;
+    try {
+      const response = await fetch("/api/auth/config");
+      const config = await response.json();
+      if (!response.ok || !config.bot_username) {
+        throw new Error(config.error || "Telegram login tugmasini yuklab bo‘lmadi.");
+      }
+      telegramLoginBotUsername = config.bot_username;
+    } catch (error) {
+      telegramLoginWidgetError = error.message;
+      const status = page.querySelector(".telegram-login-status");
+      if (status) status.textContent = telegramLoginWidgetError;
+      return;
+    } finally {
+      telegramLoginWidgetLoading = false;
+    }
+  }
+  const currentContainer = page.querySelector("#telegramLoginWidget");
+  if (!currentContainer || currentContainer.dataset.widgetLoaded === "true") return;
+  window.onTelegramAuth = async telegramUser => {
+    webLoginBusy = true;
+    webLoginError = "";
+    render();
+    try {
+      const result = await webAuthRequest("/api/auth/telegram", telegramUser);
+      await finishWebLogin(result.init_data);
+    } catch (error) {
+      webLoginError = error.message;
+    } finally {
+      webLoginBusy = false;
+      render();
+    }
+  };
+  const script = document.createElement("script");
+  script.async = true;
+  script.src = "https://telegram.org/js/telegram-widget.js?22";
+  script.dataset.telegramLogin = telegramLoginBotUsername;
+  script.dataset.size = "large";
+  script.dataset.userpic = "false";
+  script.dataset.requestAccess = "write";
+  script.dataset.onauth = "onTelegramAuth(user)";
+  currentContainer.dataset.widgetLoaded = "true";
+  currentContainer.replaceChildren(script);
+}
+
 function render() {
   const language = profile?.language || "uz";
   document.documentElement.lang = language === "rus" ? "ru" : language === "eng" ? "en" : "uz";
@@ -2527,6 +2738,9 @@ function render() {
     headerUsername.textContent = username;
     headerUsername.title = username;
   }
+  document.body.classList.toggle("auth-required", !initData);
+  const signOutButton = document.getElementById("webSignOut");
+  if (signOutButton) signOutButton.hidden = !(webSession && initData === webSession);
   navItems.forEach(item => {
     const active = item.dataset.tab === activeTab;
     item.classList.toggle("active", active);
@@ -2535,7 +2749,8 @@ function render() {
   });
 
   if (!initData) {
-    page.innerHTML = `<div class="empty">Mini App’ni Telegram ichidan oching. Shunda profilingiz va buyurtmalaringiz xavfsiz yuklanadi.</div>`;
+    page.innerHTML = renderWebLogin();
+    bindWebLoginForms();
     translatePage(document.body, language);
     return;
   }
@@ -5520,6 +5735,18 @@ navItems.forEach(item => {
 });
 
 document.getElementById("headerBalance")?.addEventListener("click", () => goTo("topup"));
+document.getElementById("webSignOut")?.addEventListener("click", () => {
+  try {
+    window.localStorage.removeItem(WEB_SESSION_KEY);
+  } catch {
+    notice = "Sessiyani tozalab bo‘lmadi. Brauzer sozlamalarini tekshiring.";
+    render();
+    return;
+  }
+  webSession = "";
+  initData = "";
+  window.location.reload();
+});
 
 async function start() {
   for (let attempt = 0; attempt < 10 && !initData; attempt += 1) {
