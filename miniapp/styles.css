@@ -21,6 +21,13 @@ body {
   color: var(--text);
   font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
 }
+.order-admin-warning-overlay { position: fixed; z-index: 2000; inset: 0; display: grid; place-items: center; padding: 20px; background: rgba(3,5,10,.78); backdrop-filter: blur(5px); }
+.order-admin-warning { display: grid; width: min(100%, 440px); gap: 14px; padding: 20px; border: 1px solid rgba(53,215,255,.28); border-radius: 18px; background: #111521; box-shadow: 0 24px 80px rgba(0,0,0,.55); }
+.order-admin-warning h2 { margin: 0; font-size: 19px; }
+.order-admin-warning p { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.55; }
+.order-admin-warning-skip { display: flex; align-items: center; gap: 9px; color: var(--text); font-size: 13px; }
+.order-admin-warning-skip input { width: 18px; height: 18px; accent-color: var(--cyan); }
+.order-admin-warning .form-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; }
 button, input { font: inherit; }
 .shell { width: min(100%, 760px); margin: 0 auto; padding: 18px 14px 28px; }
 header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }

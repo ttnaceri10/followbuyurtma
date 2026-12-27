@@ -300,6 +300,7 @@ const LEGACY_ROLE_PERMISSIONS = [
 ];
 const ROLE_PERMISSIONS = [
   "dashboard.view",
+  "developer.view",
   ...CRUD_PERMISSION_RESOURCES.flatMap(resource =>
     ["view", "create", "update", "delete"].map(action => `${resource}.${action}`),
   ),
@@ -5551,6 +5552,21 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/admin/me/developer" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(
+      request,
+      env,
+      db,
+      "developer.view",
+    );
+    if (authorization.response) return authorization.response;
+    return json({
+      page: "developer",
+      api_endpoint: "/api/partner/upcoins/transfer",
+      api_method: "POST",
+    });
+  }
+
   if (path === "/api/admin/me/overview" && request.method === "GET") {
     let access;
     try {
@@ -5568,50 +5584,34 @@ async function handleRequest(request, env) {
     }
 
     try {
-      const [users, onlineUsers, orders, events, contests, stars, userChart, recentOrders] = await Promise.all([
-        db.prepare("SELECT COUNT(*) AS total FROM users").first(),
+      const [totals, userChart] = await Promise.all([
         db.prepare(`
-          SELECT COUNT(*) AS total FROM users
-          WHERE status = 'active'
-            AND last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes')
-        `).first(),
-        db.prepare("SELECT COUNT(*) AS total FROM orders").first(),
-        db.prepare("SELECT COUNT(*) AS total FROM events").first(),
-        db.prepare("SELECT COUNT(*) AS total FROM contests").first(),
-        db.prepare(`
-          SELECT COALESCE(SUM(stars), 0) AS total
-          FROM payments WHERE status = 'completed' AND refunded = 0
+          SELECT
+            (SELECT COUNT(*) FROM users) AS users,
+            (SELECT COUNT(*) FROM users
+             WHERE status = 'active'
+               AND last_seen_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-5 minutes')
+            ) AS online_users,
+            (SELECT COUNT(*) FROM orders) AS orders,
+            (SELECT COUNT(*) FROM events) AS events,
+            (SELECT COUNT(*) FROM contests) AS contests,
+            (SELECT COALESCE(SUM(stars), 0) FROM payments
+             WHERE status = 'completed' AND refunded = 0
+            ) AS stars
         `).first(),
         db.prepare(`
           SELECT date(registered_at) AS day, COUNT(*) AS total
           FROM users
-          WHERE registered_at >= date('now', '-29 days')
+          WHERE registered_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-29 days')
           GROUP BY date(registered_at)
           ORDER BY day
-        `).all(),
-        db.prepare(`
-          SELECT orders.id, orders.public_id, orders.telegram_id, orders.total_subscribers,
-                 orders.completed_subscribers, orders.total_upcoins, orders.status,
-                 orders.created_at, users.username, users.first_name
-          FROM orders
-          JOIN users ON users.telegram_id = orders.telegram_id
-          ORDER BY orders.id DESC
-          LIMIT 30
         `).all(),
       ]);
       return json({
         role: access.administrator.role,
         permissions: access.permissions,
-        totals: {
-          users: users.total,
-          online_users: onlineUsers.total,
-          orders: orders.total,
-          events: events.total,
-          contests: contests.total,
-          stars: stars.total,
-        },
+        totals,
         user_chart: userChart.results,
-        orders: requirePermission(access, "orders.view") ? recentOrders.results : [],
       });
     } catch (error) {
       console.error("Admin overview query failed", error);
@@ -5680,6 +5680,153 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/upcoin-api-keys" &&
+      ["GET", "POST"].includes(request.method)) {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+
+    if (request.method === "GET") {
+      try {
+        const result = await db.prepare(`
+          SELECT id, name, key_prefix, active, created_at, last_used_at
+          FROM partner_api_keys
+          WHERE created_by = ? AND key_type = 'transfer'
+          ORDER BY created_at DESC
+          LIMIT 50
+        `).bind(user.id).all();
+        return json({
+          keys: result.results.map(key => ({ ...key, active: Boolean(key.active) })),
+        });
+      } catch (error) {
+        console.error("User UPcoin API key list failed", error);
+        return json({ error: "API kalitlarini olib bo'lmadi" }, 500);
+      }
+    }
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 80) {
+      return json({ error: "API kalit nomi 1–80 belgi bo'lishi kerak" }, 400);
+    }
+
+    const id = crypto.randomUUID();
+    const secret = createPartnerApiKey();
+    const keyHash = await hashPartnerApiKey(secret);
+    try {
+      const result = await db.prepare(`
+        INSERT INTO partner_api_keys
+          (id, name, key_hash, key_prefix, created_by, key_type)
+        VALUES (?, ?, ?, ?, ?, 'transfer')
+      `).bind(id, name, keyHash, secret.slice(0, 15), user.id).run();
+      if (result.meta.changes !== 1) throw new Error("UPcoin API key was not saved");
+      return json({
+        key: {
+          id,
+          name,
+          key_prefix: secret.slice(0, 15),
+          active: true,
+        },
+        secret,
+      }, 201);
+    } catch (error) {
+      console.error("User UPcoin API key creation failed", error);
+      return json({ error: "API kalitini yaratib bo'lmadi" }, 500);
+    }
+  }
+
+  const userApiKeyMatch = path.match(
+    /^\/api\/me\/upcoin-api-keys\/([0-9a-f-]{36})(?:\/(rotate))?$/i,
+  );
+  if (userApiKeyMatch &&
+      ["PUT", "POST", "DELETE"].includes(request.method)) {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    const [, id, action] = userApiKeyMatch;
+
+    if (action === "rotate" && request.method === "POST") {
+      const secret = createPartnerApiKey();
+      const keyHash = await hashPartnerApiKey(secret);
+      try {
+        const result = await db.prepare(`
+          UPDATE partner_api_keys
+          SET key_hash = ?, key_prefix = ?, updated_at = ?
+          WHERE id = ? AND created_by = ? AND key_type = 'transfer' AND active = 1
+        `).bind(
+          keyHash,
+          secret.slice(0, 15),
+          new Date().toISOString(),
+          id,
+          user.id,
+        ).run();
+        if (result.meta.changes !== 1) {
+          return json({ error: "Faol API kaliti topilmadi" }, 404);
+        }
+        return json({ secret, key_prefix: secret.slice(0, 15) });
+      } catch (error) {
+        console.error("User UPcoin API key rotation failed", error);
+        return json({ error: "API kalitini almashtirib bo'lmadi" }, 500);
+      }
+    }
+
+    if (action || request.method === "POST") {
+      return json({ error: "API kaliti amali noto'g'ri" }, 405);
+    }
+    if (request.method === "DELETE") {
+      try {
+        const result = await db.prepare(`
+          UPDATE partner_api_keys
+          SET active = 0, updated_at = ?
+          WHERE id = ? AND created_by = ? AND key_type = 'transfer' AND active = 1
+        `).bind(new Date().toISOString(), id, user.id).run();
+        if (result.meta.changes !== 1) {
+          return json({ error: "Faol API kaliti topilmadi" }, 404);
+        }
+        return json({ ok: true });
+      } catch (error) {
+        console.error("User UPcoin API key revocation failed", error);
+        return json({ error: "API kalitini bekor qilib bo'lmadi" }, 500);
+      }
+    }
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 80) {
+      return json({ error: "API kalit nomi 1–80 belgi bo'lishi kerak" }, 400);
+    }
+    try {
+      const result = await db.prepare(`
+        UPDATE partner_api_keys
+        SET name = ?, updated_at = ?
+        WHERE id = ? AND created_by = ? AND key_type = 'transfer' AND active = 1
+      `).bind(name, new Date().toISOString(), id, user.id).run();
+      if (result.meta.changes !== 1) {
+        return json({ error: "Faol API kaliti topilmadi" }, 404);
+      }
+      return json({ ok: true });
+    } catch (error) {
+      console.error("User UPcoin API key update failed", error);
+      return json({ error: "API kalitini yangilab bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/admin/me/partner-api-keys" &&
       (request.method === "GET" || request.method === "POST")) {
     const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
@@ -5689,6 +5836,7 @@ async function handleRequest(request, env) {
         const result = await db.prepare(`
           SELECT id, name, key_prefix, active, created_at, updated_at, last_used_at
           FROM partner_api_keys
+          WHERE key_type = 'topup'
           ORDER BY created_at DESC
         `).all();
         return json({
@@ -5757,7 +5905,7 @@ async function handleRequest(request, env) {
         const result = await db.prepare(`
           UPDATE partner_api_keys
           SET key_hash = ?, key_prefix = ?, updated_at = ?
-          WHERE id = ? AND active = 1
+          WHERE id = ? AND active = 1 AND key_type = 'topup'
         `).bind(keyHash, secret.slice(0, 15), new Date().toISOString(), id).run();
         if (result.meta.changes !== 1) return json({ error: "Faol API kaliti topilmadi" }, 404);
         return json({ secret, key_prefix: secret.slice(0, 15) });
@@ -5774,7 +5922,7 @@ async function handleRequest(request, env) {
         const result = await db.prepare(`
           UPDATE partner_api_keys
           SET active = 0, updated_at = ?
-          WHERE id = ? AND active = 1
+          WHERE id = ? AND active = 1 AND key_type = 'topup'
         `).bind(new Date().toISOString(), id).run();
         if (result.meta.changes !== 1) return json({ error: "Faol API kaliti topilmadi" }, 404);
         return json({ ok: true });
@@ -5796,7 +5944,7 @@ async function handleRequest(request, env) {
     try {
       const result = await db.prepare(`
         UPDATE partner_api_keys SET name = ?, updated_at = ?
-        WHERE id = ? AND active = 1
+        WHERE id = ? AND active = 1 AND key_type = 'topup'
       `).bind(name, new Date().toISOString(), id).run();
       if (result.meta.changes !== 1) return json({ error: "Faol API kaliti topilmadi" }, 404);
       return json({ ok: true });
@@ -7844,6 +7992,206 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/partner/upcoins/transfer" && request.method === "POST") {
+    const authorization = request.headers.get("Authorization") || "";
+    const match = authorization.match(/^Bearer (fb_live_[a-f0-9]{64})$/i);
+    if (!match) return json({ error: "API kaliti noto'g'ri yoki berilmagan" }, 401);
+
+    let partnerKey;
+    try {
+      partnerKey = await db.prepare(`
+        SELECT id, created_by
+        FROM partner_api_keys
+        WHERE key_hash = ? AND active = 1 AND key_type = 'transfer'
+      `).bind(await hashPartnerApiKey(match[1])).first();
+    } catch (error) {
+      console.error("Partner transfer API key authentication failed", error);
+      return json({ error: "API kalitini tekshirib bo'lmadi" }, 500);
+    }
+    if (!partnerKey) return json({ error: "API kaliti bekor qilingan yoki noto'g'ri" }, 401);
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const recipientId = Number(body?.user_id);
+    const upcoins = Number(body?.upcoins);
+    const externalReference = typeof body?.reference === "string"
+      ? body.reference.trim()
+      : "";
+    if (!Number.isSafeInteger(recipientId) || recipientId < 1 ||
+        !Number.isSafeInteger(upcoins) || upcoins < 1 || upcoins > 1_000_000_000 ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(externalReference)) {
+      return json({
+        error: "user_id, UPcoin miqdori yoki takrorlanmas reference noto'g'ri",
+      }, 400);
+    }
+    if (Number(partnerKey.created_by) === recipientId) {
+      return json({ error: "UPcoinni o'z hisobingizga yuborib bo'lmaydi" }, 400);
+    }
+
+    const readBalances = async () => db.prepare(`
+      SELECT sender_wallet.balance AS sender_balance,
+             recipient_wallet.balance AS recipient_balance
+      FROM wallets AS sender_wallet
+      JOIN wallets AS recipient_wallet
+        ON recipient_wallet.telegram_id = ?
+      WHERE sender_wallet.telegram_id = ?
+    `).bind(recipientId, partnerKey.created_by).first();
+
+    const duplicateResponse = async previous => {
+      if (Number(previous.recipient_telegram_id) !== recipientId ||
+          Number(previous.upcoins) !== upcoins) {
+        return json({ error: "Reference oldin boshqa o'tkazma uchun ishlatilgan" }, 409);
+      }
+      const balances = await readBalances();
+      return json({
+        ok: true,
+        duplicate: true,
+        transfer_id: Number(previous.id),
+        user_id: recipientId,
+        upcoins,
+        sender_balance: Number(balances?.sender_balance || 0),
+        recipient_balance: Number(balances?.recipient_balance || 0),
+        reference: externalReference,
+      });
+    };
+
+    try {
+      await db.prepare(`
+        UPDATE partner_api_keys SET last_used_at = ?
+        WHERE id = ? AND active = 1
+      `).bind(new Date().toISOString(), partnerKey.id).run();
+
+      const previous = await db.prepare(`
+        SELECT id, recipient_telegram_id, upcoins
+        FROM partner_transfers
+        WHERE api_key_id = ? AND external_reference = ?
+      `).bind(partnerKey.id, externalReference).first();
+      if (previous) return await duplicateResponse(previous);
+
+      const state = await db.prepare(`
+        SELECT sender.status AS sender_status,
+               sender_wallet.balance AS sender_balance,
+               recipient.status AS recipient_status,
+               recipient_wallet.balance AS recipient_balance
+        FROM users AS sender
+        LEFT JOIN wallets AS sender_wallet ON sender_wallet.telegram_id = sender.telegram_id
+        LEFT JOIN users AS recipient ON recipient.telegram_id = ?
+        LEFT JOIN wallets AS recipient_wallet ON recipient_wallet.telegram_id = recipient.telegram_id
+        WHERE sender.telegram_id = ?
+      `).bind(recipientId, partnerKey.created_by).first();
+      if (!state || state.sender_status !== "active") {
+        return json({ error: "API kaliti egasining hisobi faol emas" }, 403);
+      }
+      if (state.sender_balance == null) {
+        return json({ error: "API kaliti egasining hamyoni topilmadi" }, 409);
+      }
+      if (state.recipient_status !== "active" || state.recipient_balance == null) {
+        return json({ error: "Faol Follow Buyurtma foydalanuvchisi topilmadi" }, 404);
+      }
+      if (Number(state.sender_balance) < upcoins) {
+        return json({ error: "API kaliti egasining UPcoin balansi yetarli emas" }, 409);
+      }
+      if (Number(state.recipient_balance) > Number.MAX_SAFE_INTEGER - upcoins) {
+        return json({ error: "Qabul qiluvchining balansi maksimal qiymatdan oshib ketadi" }, 409);
+      }
+
+      const result = await db.prepare(`
+        INSERT INTO partner_transfers
+          (api_key_id, external_reference, sender_telegram_id, recipient_telegram_id, upcoins)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(api_key_id, external_reference) DO NOTHING
+      `).bind(
+        partnerKey.id,
+        externalReference,
+        partnerKey.created_by,
+        recipientId,
+        upcoins,
+      ).run();
+      if (result.meta.changes !== 1) {
+        const duplicate = await db.prepare(`
+          SELECT id, recipient_telegram_id, upcoins
+          FROM partner_transfers
+          WHERE api_key_id = ? AND external_reference = ?
+        `).bind(partnerKey.id, externalReference).first();
+        if (duplicate) return await duplicateResponse(duplicate);
+        const keyStillActive = await db.prepare(`
+          SELECT 1 FROM partner_api_keys
+          WHERE id = ? AND active = 1 AND key_type = 'transfer' AND created_by = ?
+        `).bind(partnerKey.id, partnerKey.created_by).first();
+        if (!keyStillActive) {
+          return json({ error: "API kaliti bekor qilingan" }, 401);
+        }
+        return json({ error: "O'tkazma bajarilmadi; balans va hisob holatini tekshiring" }, 409);
+      }
+
+      const balances = await readBalances();
+      if (!balances) throw new Error("Partner transfer wallets disappeared after commit");
+      for (const telegramId of [Number(partnerKey.created_by), recipientId]) {
+        try {
+          await notifyRealtimeUser(env, telegramId);
+        } catch (error) {
+          console.error(`Could not refresh user ${telegramId} after partner transfer`, error);
+        }
+      }
+      return json({
+        ok: true,
+        duplicate: false,
+        transfer_id: Number(result.meta.last_row_id),
+        user_id: recipientId,
+        upcoins,
+        sender_balance: Number(balances.sender_balance),
+        recipient_balance: Number(balances.recipient_balance),
+        reference: externalReference,
+      }, 201);
+    } catch (error) {
+      try {
+        const duplicate = await db.prepare(`
+          SELECT id, recipient_telegram_id, upcoins
+          FROM partner_transfers
+          WHERE api_key_id = ? AND external_reference = ?
+        `).bind(partnerKey.id, externalReference).first();
+        if (duplicate) return await duplicateResponse(duplicate);
+        const keyStillActive = await db.prepare(`
+          SELECT 1 FROM partner_api_keys
+          WHERE id = ? AND active = 1 AND key_type = 'transfer' AND created_by = ?
+        `).bind(partnerKey.id, partnerKey.created_by).first();
+        if (!keyStillActive) {
+          return json({ error: "API kaliti bekor qilingan" }, 401);
+        }
+        const sender = await db.prepare(`
+          SELECT users.status, wallets.balance
+          FROM users LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
+          WHERE users.telegram_id = ?
+        `).bind(partnerKey.created_by).first();
+        if (!sender || sender.status !== "active") {
+          return json({ error: "API kaliti egasining hisobi faol emas" }, 403);
+        }
+        if (sender.balance == null || Number(sender.balance) < upcoins) {
+          return json({ error: "API kaliti egasining UPcoin balansi yetarli emas" }, 409);
+        }
+        const recipient = await db.prepare(`
+          SELECT users.status, wallets.balance
+          FROM users LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
+          WHERE users.telegram_id = ?
+        `).bind(recipientId).first();
+        if (!recipient || recipient.status !== "active" || recipient.balance == null) {
+          return json({ error: "Faol Follow Buyurtma foydalanuvchisi topilmadi" }, 404);
+        }
+        if (Number(recipient.balance) > Number.MAX_SAFE_INTEGER - upcoins) {
+          return json({ error: "Qabul qiluvchining balansi maksimal qiymatdan oshib ketadi" }, 409);
+        }
+      } catch (stateError) {
+        console.error("Partner transfer failure could not be classified", stateError);
+      }
+      console.error("Partner UPcoin transfer failed", error);
+      return json({ error: "UPcoin o'tkazmasi bajarilmadi" }, 500);
+    }
+  }
+
   if (path === "/api/partner/upcoins/credit" && request.method === "POST") {
     const authorization = request.headers.get("Authorization") || "";
     const match = authorization.match(/^Bearer (fb_live_[a-f0-9]{64})$/i);
@@ -7852,7 +8200,7 @@ async function handleRequest(request, env) {
     try {
       partnerKey = await db.prepare(`
         SELECT id FROM partner_api_keys
-        WHERE key_hash = ? AND active = 1
+        WHERE key_hash = ? AND active = 1 AND key_type = 'topup'
       `).bind(await hashPartnerApiKey(match[1])).first();
     } catch (error) {
       console.error("Partner API key authentication failed", error);

@@ -92,6 +92,45 @@ Mini App: `https://domain/miniapp/`
 
 Admin API `X-API-Secret` headerini `API_SECRET` bilan tekshiradi. Mini App faqat Telegram `X-Telegram-Init-Data` imzosini tekshiradi.
 
+## UPcoin API: avtomatik o'tkazma
+
+Foydalanuvchi Mini App'dagi **Profil → UPcoin API kalitlari** sahifasidan `transfer` turidagi kalit yaratadi. Kalit sirini faqat yaratilganda yoki almashtirilganda ko'rish mumkin; uni faqat integratsiya serverining maxfiy sozlamasida saqlang, browser/client kodiga qo'ymang. Bu kalit eski `topup` API kalitlaridan alohida vakolatga ega: u yangi UPcoin yarata olmaydi, faqat kalit egasining hamyonidan o'tkazadi.
+
+```http
+POST https://follow-buyurtma.updateinc.workers.dev/api/partner/upcoins/transfer
+Authorization: Bearer <API kaliti>
+Content-Type: application/json
+```
+
+```json
+{
+  "user_id": 12580,
+  "upcoins": 500,
+  "reference": "purchase-2026-001"
+}
+```
+
+`user_id` — Follow Buyurtma'da ro'yxatdan o'tgan foydalanuvchining Telegram ID'si. Har bir xarid uchun `reference` (1–128 ta harf/raqam/`.`, `_`, `:` yoki `-`) noyob va qayta urinishlarda o'zgarmas bo'lishi shart. Bir xil API kaliti va reference bilan takrorlangan ayni so'rov qayta yechim qilmaydi; shu reference boshqa user yoki miqdor bilan ishlatilsa `409` qaytadi. O'tkazma bitta D1 trigger tranzaksiyasida bajariladi: sender hamyoni kamayadi, recipient hamyoni ortadi va ikkala ledger yozuvi saqlanadi; xatolikda qisman o'tkazma qolmaydi.
+
+Muvaffaqiyat javobi `201` (takroriy ayni so'rovga `200`) bilan keladi:
+
+```json
+{
+  "ok": true,
+  "duplicate": false,
+  "transfer_id": 42,
+  "user_id": 12580,
+  "upcoins": 500,
+  "sender_balance": 9500,
+  "recipient_balance": 500,
+  "reference": "purchase-2026-001"
+}
+```
+
+Noto'g'ri/bekor qilingan kalit uchun `401`, yaroqsiz ma'lumot yoki o'ziga o'tkazish uchun `400`, mavjud bo'lmagan yoki faol bo'lmagan qabul qiluvchi uchun `404`, balans yetishmasligi yoki reference to'qnashuvi uchun `409` qaytariladi. API server-to-server ishlatish uchun mo'ljallangan; kalitni mijoz brauzeridan yubormang.
+
+Admin paneldagi **Developer** sahifasiga standart **Developer** roli orqali kiriladi. Bu rol faqat texnik qo'llanmani ko'radi; dashboard, foydalanuvchi yoki moliyaviy ma'lumotlarni o'qish/tahrirlash vakolati berilmaydi.
+
 Bot `/start` dan keyin tilni bir marta so'raydi va tanlovni D1'da saqlaydi; foydalanuvchi `/lang uz`, `/lang rus` yoki `/lang eng` bilan almashtirishi mumkin. Ixtiyoriy obuna tekshiruvi uchun `.env`dagi `REQUIRED_CHANNELS`ga public username'larni vergul bilan kiriting (masalan `@kanal1,@kanal2`). Bot tegishli kanallarga qo'shilgan bo'lishi kerak.
 
 ## Referral tizimi
@@ -187,7 +226,7 @@ Foydalanuvchilar bo'limi nickname, username, ichki ID, Telegram ID, role, status
 
 Konkursda belgilangan barcha kanal va guruhlarga obuna bo'lish shart; Worker Telegram orqali a'zolikni tekshiradi. Admin g'oliblar sonini tanlaydi, g'oliblar qatnashchilar orasidan tasodifiy aniqlanadi. Konkurs belgilangan sana-vaqtda (daqiqalik cron tekshiradi), qatnashchilar soni limitga yetganda yoki admin qo'lda tugatganda yakunlanadi; g'oliblar Mini App'da ko'rsatiladi. Promokod uchun jami foydalanish limiti (bo'sh qoldirilsa cheksiz) va amal qilish muddati belgilanadi; muddati o'tgan yoki limiti tugagan kodni ishlatib bo'lmaydi.
 
-**Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Qo'llab-quvvatlanadigan ruxsatlar: `dashboard.view`, `users.manage`, `coins.manage`, `announcements.manage`, `orders.manage`, `payments.refund`, `events.manage`, `contests.manage`, `promocodes.manage`, `games.manage`, `subscriptions.manage`, `roles.manage`.
+**Rollar** bo'limida ruxsati bor adminlar role yaratishi mumkin; `roles.manage` ruxsatini berish hamda foydalanuvchiga admin rolini biriktirish yoki olib tashlash faqat `super_admin` uchun. `super_admin` barcha ruxsatlarga ega. Standart **Developer** roli faqat `developer.view` ruxsati bilan Developer sahifasiga kiradi. Qo'llab-quvvatlanadigan ruxsatlar: `dashboard.view`, `developer.view`, `users.manage`, `coins.manage`, `announcements.manage`, `orders.manage`, `payments.refund`, `events.manage`, `contests.manage`, `promocodes.manage`, `games.manage`, `subscriptions.manage`, `roles.manage`.
 
 D1 sxemasini yangilash migratsiyalar orqali bajariladi:
 
@@ -195,7 +234,7 @@ D1 sxemasini yangilash migratsiyalar orqali bajariladi:
 npx wrangler d1 migrations apply follow-buyurtma-db --remote
 ```
 
-Buyurtmani kengaytirish, chiqib ketish jarimasi, Telegram username ro'yxati, e'lonlar navbati, UPcoin top-up, konkurs sovrinlari, promokod limit/muddati, Premium kunlik bonus oralig'i hamda tashqi ro'yxatdan o'tish bonuslarini yoqish uchun `0012`–`0020` migratsiyalari remote D1'ga qo'llanadi.
+Buyurtmani kengaytirish, chiqib ketish jarimasi, Telegram username ro'yxati, e'lonlar navbati, UPcoin top-up, konkurs sovrinlari, promokod limit/muddati, Premium kunlik bonus oralig'i hamda tashqi ro'yxatdan o'tish bonuslarini yoqish uchun `0012`–`0020` migratsiyalari remote D1'ga qo'llanadi. Partner transfer kalitlari, Developer roli va dashboard indekslari uchun `0025`–`0027` migratsiyalari ham qo'llanadi.
 
 ## Testlar
 

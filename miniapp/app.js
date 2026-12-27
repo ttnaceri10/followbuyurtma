@@ -31,6 +31,7 @@ const tabTitles = {
   profile: "Profil",
   premium: "Premium",
   campaigns: "UPcoin kampaniyalari",
+  "api-keys": "UPcoin API kalitlari",
   settings: "Sozlamalar",
   spinner: "Spinner",
   topup: "UPcoin narxlari",
@@ -68,6 +69,7 @@ let adminAiMessages = [];
 let adminAiPendingAction = null;
 let adminAiError = "";
 let adminAiSending = false;
+let adminDeveloperData = null;
 let adminContests = [];
 let adminEvents = [];
 let adminUsers = [];
@@ -102,6 +104,10 @@ let adminSpinners = { rewards: [], settings: {} };
 let registrationCampaignData = { campaigns: [], balance: 0 };
 let registrationCampaignError = "";
 let registrationCampaignLoading = false;
+let userApiKeys = [];
+let userApiKeySecret = "";
+let userApiKeyError = "";
+let userApiKeyLoading = false;
 let ordersView = "mine";
 let realtimeSocket = null;
 let realtimeReconnectTimer = null;
@@ -139,6 +145,21 @@ async function api(path, options = {}) {
   return data;
 }
 
+async function apiWithTimeout(path, options = {}, timeoutMs = 12000) {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await api(path, { ...options, signal: controller.signal });
+  } catch (error) {
+    if (controller.signal.aborted) {
+      throw new Error("Admin ma’lumotlarini olish vaqti tugadi. Qayta urinib ko‘ring.");
+    }
+    throw error;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
 function escapeHtml(value) {
   const div = document.createElement("div");
   div.textContent = value ?? "";
@@ -172,10 +193,12 @@ function formatTashkent(value) {
 
 function goTo(tab) {
   if (!tabTitles[tab]) return;
+  if (tab !== "api-keys") userApiKeySecret = "";
   activeTab = tab;
   notice = "";
   render();
   if (tab === "campaigns") loadRegistrationCampaigns();
+  if (tab === "api-keys") loadUserApiKeys();
 }
 
 function metric(value, label) {
@@ -579,6 +602,7 @@ function renderProfile() {
     <button class="primary-button settings-entry-button" type="button" data-navigate="settings">⚙️ Sozlamalar</button>
     <button class="secondary-button" type="button" data-navigate="premium">Premium tariflari va xaridlar</button>
     <button class="secondary-button" type="button" data-navigate="campaigns">UPcoin kampaniyalari</button>
+    <button class="secondary-button" type="button" data-navigate="api-keys">UPcoin API kalitlari</button>
     <section class="profile-tools">
       <form class="promo-redeem-form form-card">
         <h2>Promokoddan foydalanish</h2>
@@ -619,6 +643,68 @@ function renderProfile() {
       </section>
     ` : ""}
     ${renderFooter()}
+  `;
+}
+
+function renderUserApiKeys() {
+  const keys = userApiKeys.map(key => `
+    <article class="profile-card">
+      <div class="profile-row">
+        <strong>${escapeHtml(key.name)}</strong>
+        <span>${key.active ? "Faol" : "O‘chirilgan"}</span>
+      </div>
+      <div class="profile-row"><span>Kalit prefiksi</span><code>${escapeHtml(key.key_prefix)}…</code></div>
+      <div class="profile-row"><span>Yaratildi</span><span>${escapeHtml(formatTashkent(key.created_at))}</span></div>
+      <div class="profile-row"><span>Oxirgi so‘rov</span><span>${key.last_used_at ? escapeHtml(formatTashkent(key.last_used_at)) : "Hali ishlatilmagan"}</span></div>
+      ${key.active ? `
+        <form class="user-api-key-rename form-card" data-key-id="${escapeHtml(key.id)}">
+          <label class="field"><span>Kalit nomi</span><input name="name" maxlength="80" value="${escapeHtml(key.name)}" required></label>
+          <button class="secondary-button" type="submit">Nomini saqlash</button>
+          <div class="form-message" aria-live="polite"></div>
+        </form>
+        <div class="form-actions">
+          <button class="secondary-button" type="button" data-rotate-user-api-key="${escapeHtml(key.id)}">Kalitni almashtirish</button>
+          <button class="secondary-button danger-button" type="button" data-revoke-user-api-key="${escapeHtml(key.id)}">Bekor qilish</button>
+        </div>
+      ` : ""}
+    </article>
+  `).join("");
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      <section class="hero">
+        <h2>UPcoin API kalitlari</h2>
+        <p>API kalit egasining balansidan UPcoinni avtomatik yechib, mavjud Follow Buyurtma foydalanuvchisiga yuboring.</p>
+        <p class="form-hint">Kalit sirini faqat yaratganda yoki almashtirganda ko‘rasiz. Uni faqat o‘z serveringizda saqlang — brauzer kodiga joylamang.</p>
+      </section>
+      ${userApiKeyLoading ? `<div class="empty">API kalitlari yuklanmoqda...</div>` : ""}
+      ${userApiKeyError ? `<div class="empty error">${escapeHtml(userApiKeyError)}</div>` : ""}
+      ${userApiKeySecret ? `
+        <div class="admin-ai-notice">
+          <strong>Yangi API kaliti — hozir nusxalab oling:</strong>
+          <code>${escapeHtml(userApiKeySecret)}</code>
+          <button class="secondary-button" type="button" data-copy-user-api-key>Nusxalash</button>
+        </div>
+      ` : ""}
+      <form class="user-api-key-create form-card">
+        <label class="field"><span>Kalit nomi</span><input name="name" maxlength="80" placeholder="Mening saytim" required></label>
+        <button class="primary-button" type="submit">Yangi API kalit yaratish</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+      <details class="admin-editor">
+        <summary>API ulash qo‘llanmasi</summary>
+        <div class="form-card">
+          <p><strong>POST</strong> <code>${escapeHtml(window.location.origin)}/api/partner/upcoins/transfer</code></p>
+          <p><code>Authorization: Bearer &lt;API kaliti&gt;</code></p>
+          <p><code>Content-Type: application/json</code></p>
+          <pre>{"user_id": 12580, "upcoins": 500, "reference": "order-2026-001"}</pre>
+          <p class="form-hint">Har bir sotib olish uchun o‘zgarmas va takrorlanmas reference yuboring. Takroriy so‘rov UPcoinni qayta yechmaydi. Javobda sender_balance va recipient_balance qaytadi; xatolar HTTP 4xx/5xx kodi bilan beriladi.</p>
+        </div>
+      </details>
+      <h3 class="section-title">Yaratilgan kalitlar</h3>
+      ${keys || (!userApiKeyLoading ? `<div class="empty">Hali API kaliti yaratilmagan.</div>` : "")}
+      ${renderFooter()}
+    </section>
   `;
 }
 
@@ -978,6 +1064,7 @@ function adminSectionNav(active) {
         <span class="admin-nav-group-title">Asosiy</span>
         <div class="admin-nav-items">
           ${item("overview", "▦", "Dashboard", can("dashboard.view"))}
+          ${item("developer", "⌘", "Developer", can("developer.view"))}
           ${item("ai", "✦", "AI yordamchi", isSuperAdmin)}
         </div>
       </div>
@@ -2159,6 +2246,7 @@ function renderAdminRoles() {
   ];
   const permissionGroups = [
     ["Dashboard", [["dashboard.view", "Ko‘rish"]]],
+    ["Developer sahifasi", [["developer.view", "Developer sahifasiga kirish"]]],
     ...[
       ["users", "Foydalanuvchilar"],
       ["orders", "Buyurtmalar"],
@@ -2303,15 +2391,41 @@ function renderAdminAi() {
   `;
 }
 
+function renderAdminDeveloper() {
+  if (!adminDeveloperData) {
+    return `<section class="admin-page"><div class="empty">Developer sahifasi yuklanmoqda...</div></section>`;
+  }
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("developer")}
+      ${adminPageHeader("Developer", "Dasturchilar uchun xavfsiz API integratsiyasi va texnik qo‘llanma.")}
+      <section class="admin-list-section">
+        <h3 class="section-title">UPcoin o'tkazma API</h3>
+        <p>Endpoint: <code>${escapeHtml(window.location.origin)}${escapeHtml(adminDeveloperData.api_endpoint)}</code></p>
+        <p>Method: <code>${escapeHtml(adminDeveloperData.api_method)}</code></p>
+        <p>Autentifikatsiya: <code>Authorization: Bearer &lt;API kaliti&gt;</code></p>
+        <pre>{"user_id": 12580, "upcoins": 500, "reference": "purchase-unique-id"}</pre>
+        <p class="form-hint">Reference har bir xarid uchun yagona bo‘lsin. Takroriy so‘rovlar qayta yechim qilmaydi. Kalitni faqat serverda saqlang; mijoz brauzeriga yubormang.</p>
+        <p class="form-hint">Developer roli ushbu hujjat sahifasini ko‘rish huquqiga ega. U balans, foydalanuvchi yoki to‘lovlarni tahrirlash vakolatini bermaydi.</p>
+      </section>
+      <button class="secondary-button" type="button" data-navigate="api-keys">Shaxsiy API kalitlarimni boshqarish</button>
+      ${renderFooter()}
+    </section>
+  `;
+}
+
 function renderAdminPanel() {
   if (adminError) {
     return `
       <section class="admin-page">
         <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
         <div class="empty error">${escapeHtml(adminError)}</div>
+        <button class="secondary-button" type="button" data-retry-admin-section="${escapeHtml(adminSection)}">Qayta urinish</button>
       </section>
     `;
   }
+  if (adminSection === "developer") return renderAdminDeveloper();
   if (adminSection === "ai") return renderAdminAi();
   if (adminSection === "users") return renderAdminUsers();
   if (adminSection === "coins") return renderAdminCoins();
@@ -2438,6 +2552,7 @@ function render() {
   }
   if (activeTab === "create") page.innerHTML = `${subscriptionPrompt}${renderCreateOrder()}`;
   if (activeTab === "profile") page.innerHTML = `${subscriptionPrompt}${renderProfile()}`;
+  if (activeTab === "api-keys") page.innerHTML = `${subscriptionPrompt}${renderUserApiKeys()}`;
   if (activeTab === "premium") page.innerHTML = `${subscriptionPrompt}${renderPremiumPage()}`;
   if (activeTab === "campaigns") page.innerHTML = `${subscriptionPrompt}${renderRegistrationCampaigns()}`;
   if (activeTab === "settings") page.innerHTML = renderSettings();
@@ -2479,6 +2594,7 @@ function render() {
   bindProfileForms();
   bindWebsiteRegistrationClaim();
   bindRegistrationCampaignForms();
+  bindUserApiKeyForms();
   bindQuizForms();
   bindContestJoin();
   bindContestForms();
@@ -2532,6 +2648,9 @@ function bindTabActions() {
   page.querySelector("[data-open-admin]")?.addEventListener("click", openAdminPanel);
   page.querySelectorAll("[data-admin-section]").forEach(button => {
     button.addEventListener("click", () => openAdminSection(button.dataset.adminSection));
+  });
+  page.querySelector("[data-retry-admin-section]")?.addEventListener("click", () => {
+    openAdminSection(page.querySelector("[data-retry-admin-section]").dataset.retryAdminSection);
   });
   page.querySelector("[data-check-subscriptions]")?.addEventListener("click", checkSubscriptions);
 }
@@ -2659,6 +2778,7 @@ async function openAdminPanel() {
   const can = hasAdminPermission;
   const sections = [
     ["overview", "dashboard.view"],
+    ["developer", "developer.view"],
     ["orders", "orders.view"],
     ["payments", "payments.view"],
     ["cards", "payment_cards.view"],
@@ -2703,8 +2823,10 @@ async function openAdminSection(section) {
       adminAiMessages = state.messages;
       adminAiPendingAction = state.pending_action;
       adminAiError = "";
+    } else if (section === "developer") {
+      adminDeveloperData = await apiWithTimeout("/api/admin/me/developer");
     } else if (section === "overview") {
-      adminData = await api("/api/admin/me/overview");
+      adminData = await apiWithTimeout("/api/admin/me/overview");
     } else if (section === "orders") {
       adminOrderQuery = "";
       adminOrderStatus = "";
@@ -4184,6 +4306,107 @@ async function loadRegistrationCampaigns() {
   }
 }
 
+async function loadUserApiKeys() {
+  userApiKeyLoading = true;
+  userApiKeyError = "";
+  if (activeTab === "api-keys") render();
+  try {
+    const result = await api("/api/me/upcoin-api-keys");
+    userApiKeys = result.keys;
+  } catch (error) {
+    userApiKeyError = error.message;
+  } finally {
+    userApiKeyLoading = false;
+    if (activeTab === "api-keys") render();
+  }
+}
+
+function bindUserApiKeyForms() {
+  const createForm = page.querySelector(".user-api-key-create");
+  createForm?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const message = createForm.querySelector(".form-message");
+    const button = createForm.querySelector('button[type="submit"]');
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const result = await api("/api/me/upcoin-api-keys", {
+        method: "POST",
+        body: JSON.stringify({ name: createForm.elements.name.value.trim() }),
+      });
+      userApiKeySecret = result.secret;
+      await loadUserApiKeys();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
+  page.querySelectorAll(".user-api-key-rename").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const message = form.querySelector(".form-message");
+      try {
+        await api(`/api/me/upcoin-api-keys/${encodeURIComponent(form.dataset.keyId)}`, {
+          method: "PUT",
+          body: JSON.stringify({ name: form.elements.name.value.trim() }),
+        });
+        await loadUserApiKeys();
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-rotate-user-api-key]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Eski API kaliti darhol bekor qilinadi. Yangisini yaratamizmi?")) return;
+      button.disabled = true;
+      try {
+        const result = await api(
+          `/api/me/upcoin-api-keys/${encodeURIComponent(button.dataset.rotateUserApiKey)}/rotate`,
+          { method: "POST", body: "{}" },
+        );
+        userApiKeySecret = result.secret;
+        await loadUserApiKeys();
+      } catch (error) {
+        userApiKeyError = error.message;
+        render();
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-revoke-user-api-key]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Bu API kalitini darhol bekor qilasizmi?")) return;
+      button.disabled = true;
+      try {
+        await api(
+          `/api/me/upcoin-api-keys/${encodeURIComponent(button.dataset.revokeUserApiKey)}`,
+          { method: "DELETE" },
+        );
+        userApiKeySecret = "";
+        await loadUserApiKeys();
+      } catch (error) {
+        userApiKeyError = error.message;
+        render();
+      }
+    });
+  });
+
+  page.querySelector("[data-copy-user-api-key]")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(userApiKeySecret);
+      notice = "API kaliti nusxalandi.";
+    } catch {
+      notice = "API kalitini yuqoridagi matndan nusxalang.";
+    }
+    render();
+  });
+}
+
 function bindRegistrationCampaignForms() {
   const form = page.querySelector(".registration-campaign-form");
   if (form) {
@@ -4427,6 +4650,62 @@ function confirmDelete(message) {
     return new Promise(resolve => tg.showConfirm(message, resolve));
   }
   return Promise.resolve(window.confirm(message));
+}
+
+function confirmOrderBotAdmin() {
+  const preferenceKey = `followbuyurtma:skip-order-admin-warning:${profile?.telegram_id || "unknown"}`;
+  try {
+    if (localStorage.getItem(preferenceKey) === "1") return Promise.resolve(true);
+  } catch {
+    // Continue with the confirmation if browser storage is unavailable.
+  }
+
+  const overlay = document.createElement("div");
+  overlay.className = "order-admin-warning-overlay";
+  overlay.innerHTML = `
+    <section class="order-admin-warning" role="dialog" aria-modal="true"
+      aria-labelledby="orderAdminWarningTitle" aria-describedby="orderAdminWarningText">
+      <h2 id="orderAdminWarningTitle">Bot administrator huquqini tekshiring</h2>
+      <p id="orderAdminWarningText">
+        Buyurtmani joylashdan oldin botni ushbu kanal yoki guruhga administrator qilganingizga ishonch hosil qiling.
+        Aks holda bot obunani tekshira olmaydi va buyurtma ishlamasligi mumkin.
+      </p>
+      <label class="order-admin-warning-skip">
+        <input type="checkbox" name="skip_warning">
+        <span>Menga qayta ko‘rsatilmasin</span>
+      </label>
+      <div class="form-actions">
+        <button class="secondary-button" type="button" data-order-admin-cancel>Bekor qilish</button>
+        <button class="primary-button" type="button" data-order-admin-confirm>Ha, bot admin</button>
+      </div>
+    </section>
+  `;
+  document.body.append(overlay);
+
+  return new Promise(resolve => {
+    const finish = confirmed => {
+      if (confirmed && overlay.querySelector('[name="skip_warning"]').checked) {
+        try {
+          localStorage.setItem(preferenceKey, "1");
+        } catch {
+          // The confirmation still succeeds when persistence is unavailable.
+        }
+      }
+      overlay.remove();
+      resolve(confirmed);
+    };
+    overlay.querySelector("[data-order-admin-cancel]")
+      .addEventListener("click", () => finish(false));
+    overlay.querySelector("[data-order-admin-confirm]")
+      .addEventListener("click", () => finish(true));
+    overlay.addEventListener("click", event => {
+      if (event.target === overlay) finish(false);
+    });
+    overlay.addEventListener("keydown", event => {
+      if (event.key === "Escape") finish(false);
+    });
+    overlay.querySelector("[data-order-admin-confirm]").focus();
+  });
 }
 
 function bindContestForms() {
@@ -4981,6 +5260,7 @@ function bindOrderForm() {
       message.className = "error";
       return;
     }
+    if (!await confirmOrderBotAdmin()) return;
     button.disabled = true;
     message.textContent = "";
     try {

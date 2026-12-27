@@ -29,3 +29,12 @@ test("Premium daily reward range labels are localized", () => {
   assert.equal(translateText("Kunlik UPcoin bonusi — eng kami", "rus"), "Минимальный ежедневный бонус UPcoin");
   assert.equal(translateText("Kunlik UPcoin bonusi — eng ko‘pi", "eng"), "Maximum daily UPcoin bonus");
 });
+
+test("order bot-admin confirmation is localized in all supported languages", () => {
+  assert.equal(translateText("Menga qayta ko‘rsatilmasin", "rus"), "Больше не показывать");
+  assert.equal(translateText("Menga qayta ko‘rsatilmasin", "eng"), "Don't show this again");
+  assert.equal(
+    translateText("Bot administrator huquqini tekshiring", "eng"),
+    "Check the bot's administrator permissions",
+  );
+});
