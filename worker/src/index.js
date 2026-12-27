@@ -2444,7 +2444,12 @@ async function handleTelegramStartFallback(update, env) {
   const selectedLanguage = labels[text];
   const langCommand = /^\/lang(?:@[\w_]+)?(?:\s+(uz|rus|eng))?$/i.exec(text);
   const isStart = /^\/start(?:@[\w_]+)?(?:\s|$)/.test(text);
-  if (!selectedLanguage && !langCommand && !isStart) return null;
+  const isEarnUpcoins = [
+    "UPcoin ishlash",
+    "Заработать UPcoin",
+    "Earn UPcoin",
+  ].includes(text);
+  if (!selectedLanguage && !langCommand && !isStart && !isEarnUpcoins) return null;
 
   const db = env.DB;
   if (!db) return json({ error: "D1 database sozlanmagan" }, 503);
@@ -2455,6 +2460,29 @@ async function handleTelegramStartFallback(update, env) {
       username: message.from.username || null,
       first_name: message.from.first_name || null,
     });
+
+    if (isEarnUpcoins) {
+      const row = await db.prepare(
+        "SELECT language FROM users WHERE telegram_id=?",
+      ).bind(telegramId).first();
+      const language = ["uz", "rus", "eng"].includes(row?.language) ? row.language : "uz";
+      const textByLanguage = {
+        uz: "UPcoin ishlash uchun buyurtmalar kanaliga o‘ting:",
+        rus: "Для заработка UPcoin перейдите в канал заказов:",
+        eng: "For earning UPcoin, open the orders channel:",
+      }[language];
+      await telegramApi(env, "sendMessage", {
+        chat_id: chatId,
+        text: textByLanguage,
+        reply_markup: {
+          inline_keyboard: [[{
+            text: "https://t.me/FollowBuyurtmalar",
+            url: "https://t.me/FollowBuyurtmalar",
+          }]],
+        },
+      });
+      return json({ ok: true, fallback: "earn_upcoins" });
+    }
 
     let language = selectedLanguage;
     if (langCommand?.[1]) language = langCommand[1].toLowerCase();
