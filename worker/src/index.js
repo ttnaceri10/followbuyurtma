@@ -492,6 +492,95 @@ async function getActiveMiniAppUser(request, env, db) {
   return user;
 }
 
+async function decideUpcoinRequest(db, requestId, decision, adminId) {
+  const now = new Date().toISOString();
+  if (decision === "reject") {
+    const result = await db.prepare(`
+      UPDATE upcoin_payment_requests
+      SET status = 'rejected', decided_by = ?, decided_at = ?
+      WHERE id = ? AND status = 'pending'
+    `).bind(adminId, now, requestId).run();
+    if (result.meta.changes !== 1) return null;
+    return db.prepare(
+      "SELECT telegram_id, currency, upcoins FROM upcoin_payment_requests WHERE id = ?",
+    ).bind(requestId).first();
+  }
+
+  const results = await db.batch([
+    db.prepare(`
+      UPDATE upcoin_payment_requests
+      SET status = 'approved', decided_by = ?, decided_at = ?
+      WHERE id = ? AND status = 'pending'
+        AND EXISTS (
+          SELECT 1 FROM wallets
+          WHERE wallets.telegram_id = upcoin_payment_requests.telegram_id
+        )
+    `).bind(adminId, now, requestId),
+    db.prepare(`
+      UPDATE wallets
+      SET balance = balance + (
+        SELECT upcoins FROM upcoin_payment_requests WHERE id = ?
+      ), updated_at = ?
+      WHERE telegram_id = (
+        SELECT telegram_id FROM upcoin_payment_requests WHERE id = ?
+      ) AND changes() = 1
+    `).bind(requestId, now, requestId),
+    db.prepare(`
+      INSERT INTO transactions (telegram_id, amount, type, reference)
+      SELECT telegram_id, upcoins, 'manual_topup', id
+      FROM upcoin_payment_requests WHERE id = ? AND changes() = 1
+    `).bind(requestId),
+  ]);
+  if (results[0].meta.changes !== 1) return null;
+  if (results[1].meta.changes !== 1 || results[2].meta.changes !== 1) {
+    throw new Error("Approved top-up could not be credited atomically");
+  }
+  return db.prepare(
+    "SELECT telegram_id, currency, upcoins FROM upcoin_payment_requests WHERE id = ?",
+  ).bind(requestId).first();
+}
+
+async function notifyTopupAdmins(db, env, paymentRequest) {
+  const administrators = await db.prepare(
+    "SELECT telegram_id, role FROM administrators",
+  ).all();
+  let sent = 0;
+  for (const administrator of administrators.results) {
+    if (!requirePermission({
+      administrator,
+      permissions: await getRolePermissions(db, administrator.role),
+    }, "payments.refund")) continue;
+    const amount = paymentRequest.currency === "USD"
+      ? `$${(paymentRequest.amount_minor / 100).toFixed(2)}`
+      : `${paymentRequest.amount_minor} UZS`;
+    const message = [
+      "Yangi UPcoin to‘lov so‘rovi",
+      `Foydalanuvchi: ${paymentRequest.first_name || paymentRequest.username || paymentRequest.telegram_id}`,
+      `Telegram ID: ${paymentRequest.telegram_id}`,
+      `To‘lov miqdori: ${amount}`,
+      `Karta oxirgi 4 raqami: ${paymentRequest.card_last4}`,
+      `UPcoin: ${paymentRequest.upcoins}`,
+      paymentRequest.details ? `Izoh: ${paymentRequest.details}` : "",
+    ].filter(Boolean).join("\n");
+    try {
+      await telegramApi(env, "sendMessage", {
+        chat_id: administrator.telegram_id,
+        text: message,
+        reply_markup: {
+          inline_keyboard: [[
+            { text: "Tasdiqlash", callback_data: `upcoin_request:approve:${paymentRequest.id}` },
+            { text: "Rad etish", callback_data: `upcoin_request:reject:${paymentRequest.id}` },
+          ]],
+        },
+      });
+      sent += 1;
+    } catch (error) {
+      console.error(`Could not notify payment admin ${administrator.telegram_id}`, error);
+    }
+  }
+  return sent;
+}
+
 async function requireMiniAppPermission(request, env, db, permission) {
   let access;
   try {
@@ -499,95 +588,6 @@ async function requireMiniAppPermission(request, env, db, permission) {
   } catch (error) {
     if (error.status === 401 || error.status === 403) {
       return { response: json({ error: error.message }, error.status) };
-    }
-
-    async function decideUpcoinRequest(db, requestId, decision, adminId) {
-      const now = new Date().toISOString();
-      if (decision === "reject") {
-        const result = await db.prepare(`
-          UPDATE upcoin_payment_requests
-          SET status = 'rejected', decided_by = ?, decided_at = ?
-          WHERE id = ? AND status = 'pending'
-        `).bind(adminId, now, requestId).run();
-        if (result.meta.changes !== 1) return null;
-        return await db.prepare(
-          "SELECT telegram_id, currency, upcoins FROM upcoin_payment_requests WHERE id = ?",
-        ).bind(requestId).first();
-      }
-
-      const results = await db.batch([
-        db.prepare(`
-          UPDATE upcoin_payment_requests
-          SET status = 'approved', decided_by = ?, decided_at = ?
-          WHERE id = ? AND status = 'pending'
-            AND EXISTS (
-              SELECT 1 FROM wallets
-              WHERE wallets.telegram_id = upcoin_payment_requests.telegram_id
-            )
-        `).bind(adminId, now, requestId),
-        db.prepare(`
-          UPDATE wallets
-          SET balance = balance + (
-            SELECT upcoins FROM upcoin_payment_requests WHERE id = ?
-          ), updated_at = ?
-          WHERE telegram_id = (
-            SELECT telegram_id FROM upcoin_payment_requests WHERE id = ?
-          ) AND changes() = 1
-        `).bind(requestId, now, requestId),
-        db.prepare(`
-          INSERT INTO transactions (telegram_id, amount, type, reference)
-          SELECT telegram_id, upcoins, 'manual_topup', id
-          FROM upcoin_payment_requests WHERE id = ? AND changes() = 1
-        `).bind(requestId),
-      ]);
-      if (results[0].meta.changes !== 1) return null;
-      if (results[1].meta.changes !== 1 || results[2].meta.changes !== 1) {
-        throw new Error("Approved top-up could not be credited atomically");
-      }
-      return await db.prepare(
-        "SELECT telegram_id, currency, upcoins FROM upcoin_payment_requests WHERE id = ?",
-      ).bind(requestId).first();
-    }
-
-    async function notifyTopupAdmins(db, env, paymentRequest) {
-      const administrators = await db.prepare(
-        "SELECT telegram_id, role FROM administrators",
-      ).all();
-      let sent = 0;
-      for (const administrator of administrators.results) {
-        if (!requirePermission({
-          administrator,
-          permissions: await getRolePermissions(db, administrator.role),
-        }, "payments.refund")) continue;
-        const amount = paymentRequest.currency === "USD"
-          ? `$${(paymentRequest.amount_minor / 100).toFixed(2)}`
-          : `${paymentRequest.amount_minor} UZS`;
-        const message = [
-          "Yangi UPcoin to‘lov so‘rovi",
-          `Foydalanuvchi: ${paymentRequest.first_name || paymentRequest.username || paymentRequest.telegram_id}`,
-          `Telegram ID: ${paymentRequest.telegram_id}`,
-          `To‘lov miqdori: ${amount}`,
-          `Karta oxirgi 4 raqami: ${paymentRequest.card_last4}`,
-          `UPcoin: ${paymentRequest.upcoins}`,
-          paymentRequest.details ? `Izoh: ${paymentRequest.details}` : "",
-        ].filter(Boolean).join("\n");
-        try {
-          await telegramApi(env, "sendMessage", {
-            chat_id: administrator.telegram_id,
-            text: message,
-            reply_markup: {
-              inline_keyboard: [[
-                { text: "Tasdiqlash", callback_data: `upcoin_request:approve:${paymentRequest.id}` },
-                { text: "Rad etish", callback_data: `upcoin_request:reject:${paymentRequest.id}` },
-              ]],
-            },
-          });
-          sent += 1;
-        } catch (error) {
-          console.error(`Could not notify payment admin ${administrator.telegram_id}`, error);
-        }
-      }
-      return sent;
     }
     console.error("Mini App admin authorization failed", error);
     return { response: json({ error: "Admin vakolatini aniqlab bo'lmadi" }, 500) };
@@ -611,6 +611,17 @@ function requirePermission(access, permission) {
 async function hashSpinnerToken(token) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+async function hashPartnerApiKey(key) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+  return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function createPartnerApiKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  const secret = [...bytes].map(byte => byte.toString(16).padStart(2, "0")).join("");
+  return `fb_live_${secret}`;
 }
 
 async function issueAutomaticSpinner(db, env, telegramId, source) {
@@ -4546,6 +4557,98 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/orders/stars" && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return json({ error: "So'rov ma'lumotlari noto'g'ri" }, 400);
+    }
+    const subscribers = Number(body.subscribers);
+    const perCoin = Number(body.per_subscriber_upcoins);
+    const total = subscribers * perCoin;
+    if (!Number.isSafeInteger(subscribers) || subscribers < 1 ||
+        !Number.isSafeInteger(perCoin) || perCoin < 1 ||
+        !Number.isSafeInteger(total)) {
+      return json({ error: "Obunachilar soni va UPcoin musbat butun son bo'lishi kerak" }, 400);
+    }
+    try {
+      const missingChannels = await checkRequiredSubscriptions(db, user.id, env.BOT_TOKEN);
+      if (missingChannels.length) {
+        return json({
+          error: "Davom etish uchun majburiy kanallarga obuna bo'ling",
+          missing_channels: missingChannels,
+        }, 403);
+      }
+    } catch (error) {
+      console.error("Stars order subscription check failed", error);
+      return json({ error: "Majburiy obunani tekshirib bo'lmadi" }, 502);
+    }
+    try {
+      const channelUsername = normalizeChannelUsername(body.channel_username);
+      await inspectAdvertiserChannel(env, channelUsername);
+      const discount = await getOrderDiscountSelection(db, user.id, new Date().toISOString());
+      const discountPercent = Number(discount.value || 0);
+      const discountUpcoins = discountAmount(total, discountPercent);
+      const stars = total - discountUpcoins;
+      if (stars < 1) {
+        return json({
+          error: "100% chegirma bilan Stars invoice yaratib bo'lmaydi. UPcoin usulini tanlang.",
+        }, 409);
+      }
+      const payload = `stars-order:${crypto.randomUUID()}`;
+      const saved = await db.prepare(`
+        INSERT INTO stars_order_payments
+          (invoice_payload, telegram_id, channel_username, subscribers,
+           per_subscriber_upcoins, total_upcoins, stars, discount_upcoins,
+           discount_percent, discount_source, discount_reference_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        payload,
+        user.id,
+        channelUsername,
+        subscribers,
+        perCoin,
+        total,
+        stars,
+        discountUpcoins,
+        discountPercent,
+        discount.source,
+        discount.id,
+      ).run();
+      if (saved.meta.changes !== 1) {
+        throw new Error("Stars order payment was not saved");
+      }
+      const invoiceUrl = await telegramApi(env, "createInvoiceLink", {
+        title: "Buyurtma uchun to'lov",
+        description: `${stars} UPcoin buyurtma to'lovi`,
+        payload,
+        provider_token: "",
+        currency: "XTR",
+        prices: [{ label: "Telegram Stars", amount: stars }],
+      });
+      return json({
+        invoice_url: invoiceUrl,
+        stars,
+        upcoins: total,
+        discount_upcoins: discountUpcoins,
+      }, 201);
+    } catch (error) {
+      if (error.status) return json({ error: error.message }, error.status);
+      console.error("Mini App Stars order invoice creation failed", error);
+      return json({ error: "Stars invoice'ini tayyorlab bo'lmadi" }, 502);
+    }
+  }
+
   const miniAppVerifyOrderMatch = path.match(/^\/api\/me\/orders\/(\d+)\/verify$/);
   if (miniAppVerifyOrderMatch && request.method === "POST") {
     let user;
@@ -5194,6 +5297,132 @@ async function handleRequest(request, env) {
     } catch (error) {
       console.error("Admin order list failed", error);
       return json({ error: "Buyurtmalarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/partner-api-keys" &&
+      (request.method === "GET" || request.method === "POST")) {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    if (request.method === "GET") {
+      try {
+        const result = await db.prepare(`
+          SELECT id, name, key_prefix, active, created_at, updated_at, last_used_at
+          FROM partner_api_keys
+          ORDER BY created_at DESC
+        `).all();
+        return json({
+          keys: result.results.map(key => ({ ...key, active: Boolean(key.active) })),
+        });
+      } catch (error) {
+        console.error("Partner API key list failed", error);
+        return json({ error: "Hamkor API kalitlarini olib bo'lmadi" }, 500);
+      }
+    }
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 80) {
+      return json({ error: "Hamkor nomi 1–80 belgi bo'lishi kerak" }, 400);
+    }
+    const id = crypto.randomUUID();
+    const secret = createPartnerApiKey();
+    const keyHash = await hashPartnerApiKey(secret);
+    try {
+      const result = await db.prepare(`
+        INSERT INTO partner_api_keys (id, name, key_hash, key_prefix, created_by)
+        VALUES (?, ?, ?, ?, ?)
+      `).bind(
+        id,
+        name,
+        keyHash,
+        `${secret.slice(0, 15)}`,
+        authorization.access.user.id,
+      ).run();
+      if (result.meta.changes !== 1) throw new Error("Partner API key was not saved");
+      return json({
+        key: {
+          id,
+          name,
+          key_prefix: secret.slice(0, 15),
+          active: true,
+          created_at: new Date().toISOString(),
+          last_used_at: null,
+        },
+        secret,
+      }, 201);
+    } catch (error) {
+      console.error("Partner API key creation failed", error);
+      return json({ error: "Hamkor API kalitini yaratib bo'lmadi" }, 500);
+    }
+  }
+
+  const partnerApiKeyMatch = path.match(
+    /^\/api\/admin\/me\/partner-api-keys\/([0-9a-f-]{36})(?:\/(rotate))?$/i,
+  );
+  if (partnerApiKeyMatch &&
+      ["PUT", "POST", "DELETE"].includes(request.method)) {
+    const authorization = await requireMiniAppPermission(request, env, db, "coins.manage");
+    if (authorization.response) return authorization.response;
+    const [, id, action] = partnerApiKeyMatch;
+    if (action === "rotate" && request.method === "POST") {
+      const secret = createPartnerApiKey();
+      const keyHash = await hashPartnerApiKey(secret);
+      try {
+        const result = await db.prepare(`
+          UPDATE partner_api_keys
+          SET key_hash = ?, key_prefix = ?, updated_at = ?
+          WHERE id = ? AND active = 1
+        `).bind(keyHash, secret.slice(0, 15), new Date().toISOString(), id).run();
+        if (result.meta.changes !== 1) return json({ error: "Faol API kaliti topilmadi" }, 404);
+        return json({ secret, key_prefix: secret.slice(0, 15) });
+      } catch (error) {
+        console.error("Partner API key rotation failed", error);
+        return json({ error: "Hamkor API kalitini almashtirib bo'lmadi" }, 500);
+      }
+    }
+    if (action || request.method === "POST") {
+      return json({ error: "API kaliti amali noto'g'ri" }, 405);
+    }
+    if (request.method === "DELETE") {
+      try {
+        const result = await db.prepare(`
+          UPDATE partner_api_keys
+          SET active = 0, updated_at = ?
+          WHERE id = ? AND active = 1
+        `).bind(new Date().toISOString(), id).run();
+        if (result.meta.changes !== 1) return json({ error: "Faol API kaliti topilmadi" }, 404);
+        return json({ ok: true });
+      } catch (error) {
+        console.error("Partner API key revocation failed", error);
+        return json({ error: "Hamkor API kalitini o'chirib bo'lmadi" }, 500);
+      }
+    }
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const name = typeof body?.name === "string" ? body.name.trim() : "";
+    if (!name || name.length > 80) {
+      return json({ error: "Hamkor nomi 1–80 belgi bo'lishi kerak" }, 400);
+    }
+    try {
+      const result = await db.prepare(`
+        UPDATE partner_api_keys SET name = ?, updated_at = ?
+        WHERE id = ? AND active = 1
+      `).bind(name, new Date().toISOString(), id).run();
+      if (result.meta.changes !== 1) return json({ error: "Faol API kaliti topilmadi" }, 404);
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Partner API key update failed", error);
+      return json({ error: "Hamkor API kalitini tahrirlab bo'lmadi" }, 500);
     }
   }
 
@@ -7167,6 +7396,158 @@ async function handleRequest(request, env) {
       console.error("Could not record an order channel membership update", error);
       return json({ error: error.message || "Obuna holatini yozib bo'lmadi" },
         error.message === "Unauthorized" ? 401 : 500);
+    }
+  }
+
+  if (path === "/api/partner/upcoins/credit" && request.method === "POST") {
+    const authorization = request.headers.get("Authorization") || "";
+    const match = authorization.match(/^Bearer (fb_live_[a-f0-9]{64})$/i);
+    if (!match) return json({ error: "API kaliti noto'g'ri yoki berilmagan" }, 401);
+    let partnerKey;
+    try {
+      partnerKey = await db.prepare(`
+        SELECT id FROM partner_api_keys
+        WHERE key_hash = ? AND active = 1
+      `).bind(await hashPartnerApiKey(match[1])).first();
+    } catch (error) {
+      console.error("Partner API key authentication failed", error);
+      return json({ error: "Hamkor API autentifikatsiyasi ishlamadi" }, 500);
+    }
+    if (!partnerKey) return json({ error: "API kaliti bekor qilingan yoki noto'g'ri" }, 401);
+
+    let body;
+    try {
+      body = await request.json();
+    } catch {
+      return json({ error: "So'rov JSON formatida bo'lishi kerak" }, 400);
+    }
+    const telegramId = Number(body?.telegram_id);
+    const upcoins = Number(body?.upcoins);
+    const externalReference = typeof body?.reference === "string"
+      ? body.reference.trim()
+      : "";
+    if (!Number.isSafeInteger(telegramId) || telegramId < 1 ||
+        !Number.isSafeInteger(upcoins) || upcoins < 1 || upcoins > 1_000_000_000 ||
+        !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(externalReference)) {
+      return json({
+        error: "telegram_id, UPcoin miqdori yoki takrorlanmas reference noto'g'ri",
+      }, 400);
+    }
+
+    try {
+      await db.prepare(`
+        UPDATE partner_api_keys SET last_used_at = ?
+        WHERE id = ? AND active = 1
+      `).bind(new Date().toISOString(), partnerKey.id).run();
+      const previous = await db.prepare(`
+        SELECT telegram_id, upcoins FROM partner_topups
+        WHERE api_key_id = ? AND external_reference = ?
+      `).bind(partnerKey.id, externalReference).first();
+      if (previous) {
+        if (previous.telegram_id !== telegramId || previous.upcoins !== upcoins) {
+          return json({ error: "Reference oldin boshqa xarid uchun ishlatilgan" }, 409);
+        }
+        const wallet = await db.prepare(
+          "SELECT balance FROM wallets WHERE telegram_id = ?",
+        ).bind(telegramId).first();
+        return json({
+          ok: true,
+          duplicate: true,
+          telegram_id: telegramId,
+          upcoins,
+          balance: Number(wallet?.balance || 0),
+          reference: externalReference,
+        });
+      }
+
+      const user = await db.prepare(`
+        SELECT users.status, wallets.balance
+        FROM users LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
+        WHERE users.telegram_id = ?
+      `).bind(telegramId).first();
+      if (!user || user.status !== "active") {
+        return json({ error: "Faol Telegram foydalanuvchisi topilmadi" }, 404);
+      }
+      if (user.balance == null) return json({ error: "Foydalanuvchi hamyoni topilmadi" }, 409);
+      const transactionReference = `partner:${partnerKey.id}:${externalReference}`;
+      const now = new Date().toISOString();
+      const results = await db.batch([
+        db.prepare(`
+          INSERT INTO partner_topups
+            (api_key_id, external_reference, telegram_id, upcoins, transaction_reference)
+          SELECT ?, ?, ?, ?, ?
+          FROM wallets
+          JOIN users ON users.telegram_id = wallets.telegram_id
+          JOIN partner_api_keys ON partner_api_keys.id = ? AND partner_api_keys.active = 1
+          WHERE wallets.telegram_id = ? AND users.status = 'active'
+            AND wallets.balance <= 9007199254740991 - ?
+          ON CONFLICT(api_key_id, external_reference) DO NOTHING
+        `).bind(
+          partnerKey.id,
+          externalReference,
+          telegramId,
+          upcoins,
+          transactionReference,
+          partnerKey.id,
+          telegramId,
+          upcoins,
+        ),
+        db.prepare(`
+          UPDATE wallets SET balance = balance + ?, updated_at = ?
+          WHERE telegram_id = ? AND changes() = 1
+        `).bind(upcoins, now, telegramId),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT telegram_id, ?, 'partner_topup', transaction_reference
+          FROM partner_topups
+          WHERE api_key_id = ? AND external_reference = ? AND changes() = 1
+        `).bind(upcoins, partnerKey.id, externalReference),
+      ]);
+      if (results[0].meta.changes !== 1) {
+        const duplicate = await db.prepare(`
+          SELECT telegram_id, upcoins FROM partner_topups
+          WHERE api_key_id = ? AND external_reference = ?
+        `).bind(partnerKey.id, externalReference).first();
+        if (duplicate) {
+          if (duplicate.telegram_id !== telegramId || duplicate.upcoins !== upcoins) {
+            return json({ error: "Reference oldin boshqa xarid uchun ishlatilgan" }, 409);
+          }
+          const wallet = await db.prepare(
+            "SELECT balance FROM wallets WHERE telegram_id = ?",
+          ).bind(telegramId).first();
+          return json({
+            ok: true,
+            duplicate: true,
+            telegram_id: telegramId,
+            upcoins,
+            balance: Number(wallet?.balance || 0),
+            reference: externalReference,
+          });
+        }
+        return json({ error: "UPcoin qo'shish uchun hisob yoki API kalit faol emas" }, 409);
+      }
+      if (results[1].meta.changes !== 1 || results[2].meta.changes !== 1) {
+        throw new Error("Partner top-up was not applied atomically");
+      }
+      const wallet = await db.prepare(
+        "SELECT balance FROM wallets WHERE telegram_id = ?",
+      ).bind(telegramId).first();
+      try {
+        await notifyRealtimeUser(env, telegramId);
+      } catch (error) {
+        console.error(`Could not refresh user ${telegramId} after partner top-up`, error);
+      }
+      return json({
+        ok: true,
+        duplicate: false,
+        telegram_id: telegramId,
+        upcoins,
+        balance: Number(wallet.balance),
+        reference: externalReference,
+      }, 201);
+    } catch (error) {
+      console.error("Partner UPcoin credit failed", error);
+      return json({ error: "Hamkor UPcoin to'lovini qayd etib bo'lmadi" }, 500);
     }
   }
 

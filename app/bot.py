@@ -219,7 +219,7 @@ MENU_LABELS = {
         "eng": "OPEN",
     },
     "buy_coin": {
-        "uz": "💎 UPcoin olish",
+        "uz": "💎 UPcoin sotib olish",
         "rus": "💎 Купить UPcoin",
         "eng": "💎 Buy UPcoin",
     },
@@ -269,6 +269,7 @@ NEW_ORDER_LABELS = set(MENU_LABELS["new_order"].values()) | {
 
 def main_menu(lang: str) -> ReplyKeyboardMarkup:
     rows = [
+        [KeyboardButton(text=MENU_LABELS["earn_upcoins"][lang])],
         [
             KeyboardButton(text=MENU_LABELS["new_order"][lang]),
             KeyboardButton(text=MENU_LABELS["buy_coin"][lang]),
@@ -277,10 +278,7 @@ def main_menu(lang: str) -> ReplyKeyboardMarkup:
             KeyboardButton(text=MENU_LABELS["my_orders"][lang]),
             KeyboardButton(text=MENU_LABELS["balance"][lang]),
         ],
-        [
-            KeyboardButton(text=MENU_LABELS["referral"][lang]),
-            KeyboardButton(text=MENU_LABELS["earn_upcoins"][lang]),
-        ],
+        [KeyboardButton(text=MENU_LABELS["referral"][lang])],
         [KeyboardButton(text=MENU_LABELS["change_language"][lang])],
     ]
     return ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)

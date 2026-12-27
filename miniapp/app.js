@@ -86,6 +86,8 @@ let adminPaymentRequests = [];
 let adminPaymentTotal = 0;
 let adminPaymentQuery = "";
 let adminPaymentOffset = 0;
+let adminPartnerApiKeys = [];
+let adminPartnerApiKeySecret = "";
 let topupOptions = { prices: {}, cards: [], pending_request: null };
 let adminCards = [];
 let adminPrices = {};
@@ -489,7 +491,14 @@ function renderCreateOrder() {
         <span>Har bir obunachi uchun UPcoin</span>
         <input name="per_subscriber_upcoins" type="number" min="1" step="1" inputmode="numeric" placeholder="Masalan, 2" required>
       </label>
-      <p class="total-box">To‘lanadi: <strong id="orderTotal">0</strong> UPcoin <span id="orderDiscount"></span></p>
+      <label class="field">
+        <span>To‘lov usuli</span>
+        <select name="payment_method">
+          <option value="upcoin" selected>UPcoin</option>
+          <option value="stars">Telegram Stars</option>
+        </select>
+      </label>
+      <p class="total-box">To‘lanadi: <strong id="orderTotal">0</strong> <span id="orderUnit">UPcoin</span> <span id="orderDiscount"></span></p>
       <p class="form-hint">Bot tekshiruvi uchun reklama qilinadigan kanalda admin bo‘lishi kerak. Buyurtma @FollowBuyurtmalar kanalida ham e’lon qilinadi.</p>
       <p class="form-hint">Buyurtma joylanganda UPcoin balansdan yechiladi; haqiqiy obunachiga tasdiqdan keyin mukofot beriladi.</p>
       <button class="primary-button" type="submit">Buyurtmani yaratish</button>
@@ -837,6 +846,7 @@ function adminSectionNav(active) {
           ${item("payments", "◈", "To‘lovlar", canManagePayments)}
           ${item("cards", "▤", "Admin kartalari", canManagePayments)}
           ${item("pricing", "¤", "UPcoin narxi", canManagePricing)}
+          ${item("partner-api-keys", "⌘", "Hamkor API kalitlari", canManagePricing)}
           ${item("premium", "★", "Premium", canManagePremium)}
           ${item("rewards", "✧", "Bonus va chegirma", canManageRewards)}
           ${item("subscriptions", "◎", "Obunalar", canManageSubscriptions)}
@@ -1788,6 +1798,61 @@ function renderAdminPricing() {
   `;
 }
 
+function renderAdminPartnerApiKeys() {
+  const rows = adminPartnerApiKeys.map(key => `
+    <article class="profile-card">
+      <div class="profile-row">
+        <strong>${escapeHtml(key.name)}</strong>
+        <span>${key.active ? "Faol" : "O‘chirilgan"}</span>
+      </div>
+      <div class="profile-row"><span>Kalit prefiksi</span><code>${escapeHtml(key.key_prefix)}…</code></div>
+      <div class="profile-row"><span>Yaratildi</span><span>${escapeHtml(formatTashkent(key.created_at))}</span></div>
+      <div class="profile-row"><span>Oxirgi so‘rov</span><span>${key.last_used_at ? escapeHtml(formatTashkent(key.last_used_at)) : "Hali ishlatilmagan"}</span></div>
+      <form class="partner-api-key-rename form-card" data-key-id="${escapeHtml(key.id)}">
+        <label class="field"><span>Hamkor nomi</span><input name="name" maxlength="80" value="${escapeHtml(key.name)}" required></label>
+        <button class="secondary-button" type="submit">Nomini saqlash</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+      ${key.active ? `
+        <div class="form-actions">
+          <button class="secondary-button" type="button" data-rotate-partner-key="${escapeHtml(key.id)}">Kalitni almashtirish</button>
+          <button class="secondary-button danger-button" type="button" data-revoke-partner-key="${escapeHtml(key.id)}">O‘chirish</button>
+        </div>
+      ` : ""}
+    </article>
+  `).join("");
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("partner-api-keys")}
+      ${adminPageHeader("Hamkor API kalitlari", "Tashqi hamkorlarga UPcoin xarididan keyin foydalanuvchi balansini to‘ldirishga ruxsat bering. Kalit sirini faqat yaratganda yoki almashtirganda ko‘rasiz.") }
+      ${adminPartnerApiKeySecret ? `
+        <div class="admin-ai-notice">
+          <strong>Yangi API kaliti — uni hozir nusxalab oling:</strong>
+          <code>${escapeHtml(adminPartnerApiKeySecret)}</code>
+          <button class="secondary-button" type="button" data-copy-partner-key>Nusxalash</button>
+        </div>
+      ` : ""}
+      <form class="partner-api-key-create form-card">
+        <label class="field"><span>Hamkor nomi</span><input name="name" maxlength="80" placeholder="Topit.store" required></label>
+        <button class="primary-button" type="submit">Yangi API kalit yaratish</button>
+        <div class="form-message" aria-live="polite"></div>
+      </form>
+      <details class="admin-editor">
+        <summary>Topit uchun API shartnomasi</summary>
+        <div class="form-card">
+          <p><code>${escapeHtml(window.location.origin)}/api/partner/upcoins/credit</code></p>
+          <p><code>Authorization: Bearer &lt;API kaliti&gt;</code></p>
+          <pre>{"telegram_id": 123456789, "upcoins": 100, "reference": "topit-payment-123"}</pre>
+          <p class="form-hint">Topit to‘lovni muvaffaqiyatli qabul qilgandan keyin yuboradi. Har bir to‘lov uchun reference takrorlanmasin; ayni so‘rov takror kelsa UPcoin ikkinchi marta qo‘shilmaydi.</p>
+        </div>
+      </details>
+      <h3 class="section-title">Yaratilgan kalitlar</h3>
+      ${rows || `<div class="empty">Hamkor API kalitlari hali yaratilmagan.</div>`}
+    </section>
+  `;
+}
+
 function renderAdminSubscriptions() {
   if (!adminSubscriptions) return `<div class="empty">Obunalar yuklanmoqda...</div>`;
   const form = channel => `
@@ -1972,6 +2037,7 @@ function renderAdminPanel() {
   if (adminSection === "payments") return renderAdminPayments();
   if (adminSection === "cards") return renderAdminCards();
   if (adminSection === "pricing") return renderAdminPricing();
+  if (adminSection === "partner-api-keys") return renderAdminPartnerApiKeys();
   if (adminSection === "contests") return renderAdminContests();
   if (adminSection === "events") return renderAdminEvents();
   if (adminSection === "promocodes") return renderAdminPromocodes();
@@ -2305,6 +2371,7 @@ async function openAdminPanel() {
     ["users", "users.manage"],
     ["coins", "coins.manage"],
     ["pricing", "coins.manage"],
+    ["partner-api-keys", "coins.manage"],
     ["events", "events.manage"],
     ["contests", "contests.manage"],
     ["promocodes", "promocodes.manage"],
@@ -2355,6 +2422,9 @@ async function openAdminSection(section) {
       adminCards = (await api("/api/admin/me/payment-cards")).cards;
     } else if (section === "pricing") {
       adminPrices = (await api("/api/admin/me/upcoin-prices")).prices;
+    } else if (section === "partner-api-keys") {
+      adminPartnerApiKeys = (await api("/api/admin/me/partner-api-keys")).keys;
+      adminPartnerApiKeySecret = "";
     } else if (section === "users") {
       adminUserQuery = "";
       adminUserOffset = 0;
@@ -2573,6 +2643,96 @@ function bindAdminForms() {
         button.disabled = false;
       }
     });
+  });
+
+  page.querySelector(".partner-api-key-create")?.addEventListener("submit", async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const message = form.querySelector(".form-message");
+    const button = form.querySelector('button[type="submit"]');
+    button.disabled = true;
+    message.textContent = "";
+    try {
+      const result = await api("/api/admin/me/partner-api-keys", {
+        method: "POST",
+        body: JSON.stringify({ name: form.elements.name.value.trim() }),
+      });
+      adminPartnerApiKeySecret = result.secret;
+      adminPartnerApiKeys = (await api("/api/admin/me/partner-api-keys")).keys;
+      render();
+    } catch (error) {
+      message.textContent = error.message;
+      message.className = "form-message error";
+      button.disabled = false;
+    }
+  });
+
+  page.querySelectorAll(".partner-api-key-rename").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const message = form.querySelector(".form-message");
+      try {
+        await api(`/api/admin/me/partner-api-keys/${encodeURIComponent(form.dataset.keyId)}`, {
+          method: "PUT",
+          body: JSON.stringify({ name: form.elements.name.value.trim() }),
+        });
+        adminPartnerApiKeys = (await api("/api/admin/me/partner-api-keys")).keys;
+        notice = "Hamkor nomi saqlandi.";
+        render();
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-rotate-partner-key]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Eski API kaliti darhol bekor qilinadi. Yangisini yaratamizmi?")) return;
+      button.disabled = true;
+      try {
+        const result = await api(
+          `/api/admin/me/partner-api-keys/${encodeURIComponent(button.dataset.rotatePartnerKey)}/rotate`,
+          { method: "POST", body: "{}" },
+        );
+        adminPartnerApiKeySecret = result.secret;
+        adminPartnerApiKeys = (await api("/api/admin/me/partner-api-keys")).keys;
+        render();
+      } catch (error) {
+        notice = error.message;
+        render();
+      }
+    });
+  });
+
+  page.querySelectorAll("[data-revoke-partner-key]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Bu hamkorning API kalitini bekor qilasizmi?")) return;
+      button.disabled = true;
+      try {
+        await api(
+          `/api/admin/me/partner-api-keys/${encodeURIComponent(button.dataset.revokePartnerKey)}`,
+          { method: "DELETE" },
+        );
+        adminPartnerApiKeys = (await api("/api/admin/me/partner-api-keys")).keys;
+        adminPartnerApiKeySecret = "";
+        notice = "Hamkor API kaliti bekor qilindi.";
+        render();
+      } catch (error) {
+        notice = error.message;
+        render();
+      }
+    });
+  });
+
+  page.querySelector("[data-copy-partner-key]")?.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(adminPartnerApiKeySecret);
+      notice = "API kaliti nusxalandi.";
+    } catch {
+      notice = "API kalitini yuqoridagi matndan nusxalang.";
+    }
+    render();
   });
 
   const adminCardForm = page.querySelector(".admin-card-form");
@@ -4282,12 +4442,16 @@ function bindOrderForm() {
     const percent = Number(promoData.pending_discount?.reward_value || 0);
     const saved = Math.floor(fullPrice * percent / 100);
     total.textContent = String(fullPrice - saved);
+    page.querySelector("#orderUnit").textContent =
+      form.elements.payment_method.value === "stars" ? "Telegram Stars" : "UPcoin";
     discount.textContent = saved
       ? `(${percent}% chegirma · ${saved} UPcoin tejaladi)`
       : "";
   };
   count.addEventListener("input", updateTotal);
   perSubscriber.addEventListener("input", updateTotal);
+  form.elements.payment_method.addEventListener("change", updateTotal);
+  updateTotal();
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const button = form.querySelector('button[type="submit"]');
@@ -4303,13 +4467,45 @@ function bindOrderForm() {
     button.disabled = true;
     message.textContent = "";
     try {
+      const orderData = {
+        subscribers,
+        per_subscriber_upcoins: perCoin,
+        channel_username: form.elements.channel_username.value.trim(),
+      };
+      if (form.elements.payment_method.value === "stars") {
+        const invoice = await api("/api/me/orders/stars", {
+          method: "POST",
+          body: JSON.stringify(orderData),
+        });
+        if (typeof tg?.openInvoice !== "function") {
+          throw new Error("Telegram Stars to‘lovini Mini App ichida ochib bo‘lmadi.");
+        }
+        tg.openInvoice(invoice.invoice_url, status => {
+          if (status === "paid") {
+            message.textContent = "Stars to‘lovi qabul qilindi. Buyurtma yangilanmoqda.";
+            message.className = "form-message";
+            void loadData().then(() => {
+              activeTab = "orders";
+              notice = "Stars orqali to‘lov muvaffaqiyatli amalga oshdi.";
+              render();
+            }).catch(error => {
+              message.textContent = error.message;
+              message.className = "form-message error";
+              button.disabled = false;
+            });
+          } else {
+            button.disabled = false;
+            if (status === "failed") {
+              message.textContent = "Stars to‘lovi amalga oshmadi. Qayta urinib ko‘ring.";
+              message.className = "form-message error";
+            }
+          }
+        });
+        return;
+      }
       const orderResult = await api("/api/me/orders", {
         method: "POST",
-        body: JSON.stringify({
-          subscribers,
-          per_subscriber_upcoins: perCoin,
-          channel_username: form.elements.channel_username.value.trim(),
-        }),
+        body: JSON.stringify(orderData),
       });
       await loadData();
       activeTab = "orders";
