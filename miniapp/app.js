@@ -29,6 +29,8 @@ const tabTitles = {
   create: "Buyurtma berish",
   history: "Buyurtmalar tarixi",
   profile: "Profil",
+  premium: "Premium",
+  campaigns: "UPcoin kampaniyalari",
   settings: "Sozlamalar",
   spinner: "Spinner",
   topup: "UPcoin narxlari",
@@ -45,6 +47,7 @@ const statusNames = {
 let activeTab = "home";
 let allOrders = [];
 let marketOrders = [];
+let subscribedOrders = [];
 let contests = [];
 let events = [];
 let games = [];
@@ -71,6 +74,8 @@ let adminUsers = [];
 let adminUserTotal = 0;
 let adminUserQuery = "";
 let adminUserOffset = 0;
+let adminUserLastSeenVisible = false;
+let adminUserLastSeenFormat = "relative";
 let adminPromoCodes = [];
 let adminGames = [];
 let adminAnnouncementRoles = [];
@@ -94,6 +99,9 @@ let adminPrices = {};
 let adminRewards = { settings: {}, campaigns: [] };
 let adminPremium = { plans: [], requests: [] };
 let adminSpinners = { rewards: [], settings: {} };
+let registrationCampaignData = { campaigns: [], balance: 0 };
+let registrationCampaignError = "";
+let registrationCampaignLoading = false;
 let ordersView = "mine";
 let realtimeSocket = null;
 let realtimeReconnectTimer = null;
@@ -167,6 +175,7 @@ function goTo(tab) {
   activeTab = tab;
   notice = "";
   render();
+  if (tab === "campaigns") loadRegistrationCampaigns();
 }
 
 function metric(value, label) {
@@ -437,6 +446,39 @@ function renderMarketplaceOrders(filter = "") {
   `).join("")}</div>`;
 }
 
+function renderSubscribedOrders(filter = "") {
+  const needle = filter.trim().toLowerCase();
+  const visible = subscribedOrders.filter(order =>
+    `${order.public_id} ${order.channel_title} ${order.channel_username}`
+      .toLowerCase()
+      .includes(needle)
+  );
+  if (!visible.length) {
+    return `<div class="empty">Hali tasdiqlangan obunalaringiz yo‘q.</div>`;
+  }
+  return `<div class="market-orders">${visible.map(order => `
+    <article class="market-order subscribed-order">
+      <div class="market-order-content">
+        <div class="market-order-heading">
+          <div>
+            <span class="eyebrow">${escapeHtml(order.public_id)}</span>
+            <h3>${escapeHtml(order.channel_title || order.channel_username)}</h3>
+          </div>
+          <span class="user-status ${order.currently_subscribed ? "" : "banned"}">
+            ${order.currently_subscribed ? "Obuna faol" : "Obunadan chiqqan"}
+          </span>
+        </div>
+        <a class="channel-link" href="${escapeHtml(order.channel_url)}"
+          target="_blank" rel="noopener noreferrer">${escapeHtml(order.channel_username)}</a>
+        <div class="order-meta">
+          <span>Bonus: ${Number(order.reward_upcoins)} UPcoin</span>
+          <span>Tasdiqlangan: ${escapeHtml(formatTashkent(order.verified_at))}</span>
+        </div>
+      </div>
+    </article>
+  `).join("")}</div>`;
+}
+
 function renderOrdersTab(mode) {
   const isHistory = mode === "history";
   const selected = isHistory
@@ -444,7 +486,7 @@ function renderOrdersTab(mode) {
     : allOrders.filter(order => ["pending", "processing"].includes(order.status));
   const heading = isHistory ? "Buyurtmalar tarixi" : "Buyurtmalar";
   const empty = isHistory ? "Buyurtmalar tarixi hozircha bo‘sh." : "Faol buyurtmalar topilmadi.";
-  const selectedView = ordersView === "market" ? "market" : "mine";
+  const selectedView = ["market", "subscribed"].includes(ordersView) ? ordersView : "mine";
   return `
     <h2 class="section-title">${heading}</h2>
     ${!isHistory ? `
@@ -453,6 +495,8 @@ function renderOrdersTab(mode) {
           class="${selectedView === "mine" ? "active" : ""}">Mening buyurtmalarim <span>${selected.filter(order => ["pending", "processing"].includes(order.status)).length}</span></button>
         <button type="button" role="tab" data-orders-view="market" aria-selected="${selectedView === "market"}"
           class="${selectedView === "market" ? "active" : ""}">Obuna bo‘lish <span>${marketOrders.length}</span></button>
+        <button type="button" role="tab" data-orders-view="subscribed" aria-selected="${selectedView === "subscribed"}"
+          class="${selectedView === "subscribed" ? "active" : ""}">Obuna bo‘lganlarim <span>${subscribedOrders.length}</span></button>
       </div>
     ` : ""}
     <label class="search">
@@ -467,7 +511,9 @@ function renderOrdersTab(mode) {
       ? renderOrderList(selected, empty)
       : selectedView === "mine"
         ? renderOrderList(selected, empty)
-        : renderMarketplaceOrders()}</div>
+        : selectedView === "subscribed"
+          ? renderSubscribedOrders()
+          : renderMarketplaceOrders()}</div>
   `;
 }
 
@@ -531,6 +577,8 @@ function renderProfile() {
       <div class="profile-row"><span>Ro‘yxatdan o‘tgan</span><strong>${escapeHtml(formatTashkent(profile.registered_at))}</strong></div>
     </section>
     <button class="primary-button settings-entry-button" type="button" data-navigate="settings">⚙️ Sozlamalar</button>
+    <button class="secondary-button" type="button" data-navigate="premium">Premium tariflari va xaridlar</button>
+    <button class="secondary-button" type="button" data-navigate="campaigns">UPcoin kampaniyalari</button>
     <section class="profile-tools">
       <form class="promo-redeem-form form-card">
         <h2>Promokoddan foydalanish</h2>
@@ -561,42 +609,6 @@ function renderProfile() {
       </div>
       <p class="form-hint">Taklif havolasini olish uchun botdagi “Do‘st taklif qilish” tugmasini yoki /referral buyrug‘ini bosing. Referral mukofoti do‘stingiz birinchi buyurtmasini yaratganda beriladi.</p>
     </section>
-    <form class="website-registration-claim form-card">
-      <h3>Sayt ro‘yxatdan o‘tish bonusi</h3>
-      <p class="form-hint">Sayt akkauntingiz ro‘yxatdan o‘tganini tekshirib, bir martalik UPcoin bonusini oling.</p>
-      <button class="secondary-button" type="submit">Ro‘yxatdan o‘tishni tekshirish</button>
-      <div class="form-message" aria-live="polite"></div>
-    </form>
-    <section class="premium-section">
-      <h2>Premium</h2>
-      ${premiumData.membership ? `<div class="total-box">Faol tarif: <strong>${escapeHtml(premiumData.membership.name)}</strong> · ${escapeHtml(formatTashkent(premiumData.membership.expires_at))} gacha · kuniga ${Number(premiumData.membership.daily_upcoins_min)}–${Number(premiumData.membership.daily_upcoins_max)} UPcoin</div>` : ""}
-      ${premiumData.pending_request ? `<div class="total-box">Premium to‘lov so‘rovingiz tasdiqlanishi kutilmoqda.</div>` : ""}
-      ${(premiumData.plans || []).map(plan => `
-        <article class="profile-card premium-plan-card">
-          <h3>${escapeHtml(plan.name)}</h3>
-          <p>${Number(plan.duration_days)} kun · kuniga ${Number(plan.daily_upcoins_min)}–${Number(plan.daily_upcoins_max)} UPcoin</p>
-          <p>Referral: sizga ${Number(plan.referrer_upcoins)} UPcoin, do‘stingizga ${Number(plan.invitee_upcoins)} UPcoin · birinchi buyurtmaga ${Number(plan.first_order_discount_percent)}% chegirma</p>
-          <div class="profile-row"><span>Stars</span><strong>${Number(plan.stars_price) || "Mavjud emas"}</strong></div>
-          <div class="profile-row"><span>UZS</span><strong>${Number(plan.uzs_price) || "Mavjud emas"}</strong></div>
-          <div class="profile-row"><span>USD</span><strong>${plan.usd_price_minor ? `$${(Number(plan.usd_price_minor) / 100).toFixed(2)}` : "Mavjud emas"}</strong></div>
-          ${Number(plan.stars_price) > 0 ? `<button class="primary-button" type="button" data-buy-premium-stars="${escapeHtml(plan.id)}">Stars bilan olish</button>` : ""}
-          ${(Number(plan.uzs_price) > 0 || Number(plan.usd_price_minor) > 0) ? `
-            <form class="premium-request-form form-card" data-premium-plan="${escapeHtml(plan.id)}">
-              <label class="field"><span>To‘lov turi</span>
-                <select name="currency">
-                  ${Number(plan.uzs_price) > 0 ? `<option value="UZS">UZS · ${Number(plan.uzs_price)}</option>` : ""}
-                  ${Number(plan.usd_price_minor) > 0 ? `<option value="USD">USD · $${(Number(plan.usd_price_minor) / 100).toFixed(2)}</option>` : ""}
-                </select>
-              </label>
-              <label class="field"><span>Kartangizning oxirgi 4 raqami</span><input name="card_last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required></label>
-              <label class="field"><span>Izoh yoki qo‘shimcha detal (ixtiyoriy)</span><input name="details" maxlength="1000"></label>
-              <button class="secondary-button" type="submit" ${premiumData.pending_request ? "disabled" : ""}>To‘lov so‘rovini yuborish</button>
-              <div class="form-message" aria-live="polite"></div>
-            </form>
-          ` : ""}
-        </article>
-      `).join("") || `<div class="empty">Hozircha Premium tarifi mavjud emas.</div>`}
-    </section>
     ${profile.is_admin ? `
       <section class="admin-access">
         <div>
@@ -607,6 +619,119 @@ function renderProfile() {
       </section>
     ` : ""}
     ${renderFooter()}
+  `;
+}
+
+function renderPremiumPage() {
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      <section class="premium-section">
+        <h2>Premium</h2>
+        ${premiumData.membership ? `<div class="total-box">Faol tarif: <strong>${escapeHtml(premiumData.membership.name)}</strong> · ${escapeHtml(formatTashkent(premiumData.membership.expires_at))} gacha · kuniga ${Number(premiumData.membership.daily_upcoins_min)}–${Number(premiumData.membership.daily_upcoins_max)} UPcoin</div>` : ""}
+        ${premiumData.pending_request ? `<div class="total-box">Premium to‘lov so‘rovingiz tasdiqlanishi kutilmoqda.</div>` : ""}
+        ${(premiumData.plans || []).map(plan => `
+          <article class="profile-card premium-plan-card">
+            <h3>${escapeHtml(plan.name)}</h3>
+            <p>${Number(plan.duration_days)} kun · kuniga ${Number(plan.daily_upcoins_min)}–${Number(plan.daily_upcoins_max)} UPcoin</p>
+            <p>Referral: sizga ${Number(plan.referrer_upcoins)} UPcoin, do‘stingizga ${Number(plan.invitee_upcoins)} UPcoin · birinchi buyurtmaga ${Number(plan.first_order_discount_percent)}% chegirma</p>
+            <div class="profile-row"><span>Stars</span><strong>${Number(plan.stars_price) || "Mavjud emas"}</strong></div>
+            <div class="profile-row"><span>UZS</span><strong>${Number(plan.uzs_price) || "Mavjud emas"}</strong></div>
+            <div class="profile-row"><span>USD</span><strong>${plan.usd_price_minor ? `$${(Number(plan.usd_price_minor) / 100).toFixed(2)}` : "Mavjud emas"}</strong></div>
+            ${Number(plan.stars_price) > 0 ? `<button class="primary-button" type="button" data-buy-premium-stars="${escapeHtml(plan.id)}">Stars bilan olish</button>` : ""}
+            ${(Number(plan.uzs_price) > 0 || Number(plan.usd_price_minor) > 0) ? `
+              <form class="premium-request-form form-card" data-premium-plan="${escapeHtml(plan.id)}">
+                <label class="field"><span>To‘lov turi</span>
+                  <select name="currency">
+                    ${Number(plan.uzs_price) > 0 ? `<option value="UZS">UZS · ${Number(plan.uzs_price)}</option>` : ""}
+                    ${Number(plan.usd_price_minor) > 0 ? `<option value="USD">USD · $${(Number(plan.usd_price_minor) / 100).toFixed(2)}</option>` : ""}
+                  </select>
+                </label>
+                <label class="field"><span>Kartangizning oxirgi 4 raqami</span><input name="card_last4" inputmode="numeric" pattern="[0-9]{4}" maxlength="4" required></label>
+                <label class="field"><span>Izoh yoki qo‘shimcha detal (ixtiyoriy)</span><input name="details" maxlength="1000"></label>
+                <button class="secondary-button" type="submit" ${premiumData.pending_request ? "disabled" : ""}>To‘lov so‘rovini yuborish</button>
+                <div class="form-message" aria-live="polite"></div>
+              </form>
+            ` : ""}
+          </article>
+        `).join("") || `<div class="empty">Hozircha Premium tarifi mavjud emas.</div>`}
+      </section>
+      ${renderFooter()}
+    </section>
+  `;
+}
+
+function registrationCampaignLink(campaign) {
+  const url = new URL(campaign.target_url);
+  if (campaign.integration === "partner_bot") {
+    url.searchParams.set("start", `fbc_${campaign.id}`);
+  } else {
+    url.searchParams.set("campaign_id", campaign.id);
+  }
+  return url.toString();
+}
+
+function renderRegistrationCampaigns() {
+  const integrations = registrationCampaignData.integrations || {};
+  const campaigns = (registrationCampaignData.campaigns || []).map(campaign => {
+    const remaining = Number(campaign.remaining_upcoins || 0);
+    const complete = Number(campaign.completed_registrations || 0);
+    const target = Number(campaign.target_registrations || 0);
+    return `
+      <article class="profile-card">
+        <div class="profile-row"><strong>${escapeHtml(campaign.title)}</strong><span>${campaign.integration === "website" ? "Sayt" : "Bot"}</span></div>
+        <p>${Number(campaign.reward_upcoins)} UPcoin / ro‘yxatdan o‘tish · ${complete}/${target} bajarildi · ${remaining} UPcoin qolgan</p>
+        <p class="form-hint">Kampaniya egasi: ${escapeHtml(campaign.owner_name || "Foydalanuvchi")}</p>
+        <div class="form-actions">
+          <a class="secondary-button" href="${escapeHtml(registrationCampaignLink(campaign))}" target="_blank" rel="noopener noreferrer">Xizmatni ochish</a>
+          ${campaign.integration === "website" && !campaign.is_owner
+            ? `<button class="primary-button" type="button" data-claim-registration-campaign="${escapeHtml(campaign.id)}">Ro‘yxatdan o‘tishni tekshirish</button>`
+            : ""}
+          ${campaign.is_owner
+            ? `<button class="secondary-button danger-button" type="button" data-cancel-registration-campaign="${escapeHtml(campaign.id)}">Kampaniyani bekor qilish</button>`
+            : ""}
+        </div>
+      </article>
+    `;
+  }).join("");
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      <section class="hero">
+        <h2>UPcoin kampaniyalari</h2>
+        <p>Sayt yoki botdagi ro‘yxatdan o‘tish uchun mukofot belgilang. Budjet yaratilganda balansdan ajratiladi; bekor qilingan kampaniyaning ishlatilmagan qismi qaytariladi.</p>
+        <p class="total-box">Mavjud balans: <strong>${Number(registrationCampaignData.balance || 0)} UPcoin</strong></p>
+      </section>
+      ${registrationCampaignError ? `<div class="empty error">${escapeHtml(registrationCampaignError)}</div>` : ""}
+      ${registrationCampaignLoading ? `<div class="empty">Kampaniyalar yuklanmoqda...</div>` : ""}
+      <details class="admin-editor admin-create">
+        <summary>＋ Kampaniya yaratish</summary>
+        <form class="registration-campaign-form form-card">
+          <label class="field"><span>Kampaniya nomi</span><input name="title" maxlength="100" required></label>
+          <label class="field"><span>Xizmat turi</span>
+            <select name="integration">
+              <option value="website" ${integrations.website ? "" : "disabled"}>Sayt</option>
+              <option value="partner_bot" ${integrations.partner_bot ? "" : "disabled"}>Telegram bot</option>
+            </select>
+          </label>
+          <label class="field"><span>Sayt yoki bot havolasi</span><input name="target_url" type="url" inputmode="url" placeholder="https://t.me/bot_nomi yoki https://example.com" maxlength="500" required></label>
+          <p class="form-hint">Bot callback’ida campaign_id maydoni yuboriladi. Sayt tekshiruvi admin sozlagan API orqali bajariladi.</p>
+          ${!integrations.website || !integrations.partner_bot
+            ? `<p class="form-hint">Ulanmagan xizmatlar kampaniya turini tanlashda vaqtincha o‘chiq. Admin ularni Bonus va chegirma sahifasidan sozlaydi.</p>`
+            : ""}
+          <div class="date-fields">
+            <label class="field"><span>Har bir ro‘yxatdan o‘tish uchun UPcoin</span><input name="reward_upcoins" type="number" min="1" max="1000000000" step="1" value="1" required></label>
+            <label class="field"><span>Maqsadli ro‘yxatdan o‘tishlar</span><input name="target_registrations" type="number" min="1" max="1000000" step="1" value="10" required></label>
+          </div>
+          <p class="total-box">Ajratiladigan budjet: <strong data-campaign-budget>10 UPcoin</strong></p>
+          <button class="primary-button" type="submit">Budjetni ajratib kampaniya yaratish</button>
+          <div class="form-message" aria-live="polite"></div>
+        </form>
+      </details>
+      <h3 class="section-title">Faol kampaniyalar va sizniki</h3>
+      ${campaigns || (!registrationCampaignLoading ? `<div class="empty">Faol kampaniya topilmadi.</div>` : "")}
+      ${renderFooter()}
+    </section>
   `;
 }
 
@@ -798,24 +923,49 @@ function renderGames() {
   `).join("")}</section>`;
 }
 
-function adminSectionNav(active) {
+function hasAdminPermission(permission) {
+  if (profile?.admin_role === "super_admin") return true;
   const permissions = profile?.admin_permissions || [];
-  const isSuperAdmin = profile?.admin_role === "super_admin";
-  const can = permission => isSuperAdmin || permissions.includes(permission);
+  if (permissions.includes(permission)) return true;
+  const [resource] = permission.split(".");
+  const legacy = {
+    spinners: "coins.manage",
+    pricing: "coins.manage",
+    payment_cards: "coins.manage",
+    partner_api_keys: "coins.manage",
+  }[resource] || `${resource}.manage`;
+  if (permissions.includes(legacy)) return true;
+  const [, action] = permission.split(".");
+  if (action === "view" &&
+      permissions.some(item => ["create", "update", "delete", "credit", "deduct", "approve", "refund"]
+        .some(operation => item === `${resource}.${operation}`))) return true;
+  if (permission.endsWith(".manage")) {
+    return permissions.some(item => item.startsWith(`${resource}.`));
+  }
+  if (permission === "payments.view") {
+    return permissions.includes("payments.refund") || permissions.includes("payments.approve");
+  }
+  return false;
+}
+
+function adminSectionNav(active) {
+  const can = hasAdminPermission;
   const canManageUsers = can("users.manage");
-  const canManageCoins = can("coins.manage");
-  const canManageContests = profile?.admin_role === "super_admin" || permissions.includes("contests.manage");
+  const canManageCoins = can("coins.credit") || can("coins.deduct") || can("coins.view");
+  const canManageContests = can("contests.manage");
   const canManageEvents = can("events.manage");
   const canManagePromocodes = can("promocodes.manage");
   const canManageGames = can("games.manage");
   const canManageAnnouncements = can("announcements.manage");
   const canManageRewards = can("rewards.manage");
   const canManagePremium = can("premium.manage");
-  const canManageRoles = profile?.admin_role === "super_admin" || permissions.includes("roles.manage");
-  const canManageSubscriptions = profile?.admin_role === "super_admin" || permissions.includes("subscriptions.manage");
+  const canManageRoles = can("roles.manage");
+  const canManageSubscriptions = can("subscriptions.manage");
   const canManageOrders = can("orders.manage");
-  const canManagePayments = can("payments.refund");
-  const canManagePricing = can("coins.manage");
+  const canManagePayments = can("payments.view") || can("payments.refund") || can("payments.approve");
+  const canManageCards = can("payment_cards.view");
+  const canManagePricing = can("pricing.view");
+  const canManagePartnerApiKeys = can("partner_api_keys.view");
   const item = (section, icon, label, allowed) => allowed
     ? `<button class="admin-nav-item ${active === section ? "active" : ""}" type="button"
         data-admin-section="${section}" ${active === section ? 'aria-current="page"' : ""}>
@@ -844,9 +994,9 @@ function adminSectionNav(active) {
         <div class="admin-nav-items">
           ${item("orders", "◷", "Buyurtmalar", canManageOrders)}
           ${item("payments", "◈", "To‘lovlar", canManagePayments)}
-          ${item("cards", "▤", "Admin kartalari", canManagePayments)}
+          ${item("cards", "▤", "Admin kartalari", canManageCards)}
           ${item("pricing", "¤", "UPcoin narxi", canManagePricing)}
-          ${item("partner-api-keys", "⌘", "Hamkor API kalitlari", canManagePricing)}
+          ${item("partner-api-keys", "⌘", "Hamkor API kalitlari", canManagePartnerApiKeys)}
           ${item("premium", "★", "Premium", canManagePremium)}
           ${item("rewards", "✧", "Bonus va chegirma", canManageRewards)}
           ${item("subscriptions", "◎", "Obunalar", canManageSubscriptions)}
@@ -859,7 +1009,7 @@ function adminSectionNav(active) {
           ${item("contests", "♢", "Konkurslar", canManageContests)}
           ${item("promocodes", "⌁", "Promokodlar", canManagePromocodes)}
           ${item("games", "✓", "O‘yinlar", canManageGames)}
-          ${item("spinners", "◉", "Spinner", canManageCoins)}
+          ${item("spinners", "◉", "Spinner", can("spinners.manage"))}
           ${item("announcements", "↗", "E’lon", canManageAnnouncements)}
         </div>
       </div>
@@ -1254,6 +1404,14 @@ function renderAdminSpinners() {
               <label class="field"><span>Nom</span><input name="label" maxlength="120" value="${escapeHtml(reward.label)}" required></label>
               <label class="field"><span>Tushish og‘irligi</span><input name="weight" type="number" min="1" max="100000" value="${Number(reward.weight)}" required></label>
               ${reward.reward_type === "upcoins" ? `<label class="field"><span>UPcoin</span><input name="upcoins" type="number" min="1" value="${Number(reward.upcoins)}" required></label>` : ""}
+              ${reward.reward_type === "promo" ? `
+                <label class="field"><span>Promokod kimga beriladi</span>
+                  <select name="promo_mode">
+                    <option value="multi" ${reward.promo_mode !== "single" ? "selected" : ""}>Bir nechta foydalanuvchiga</option>
+                    <option value="single" ${reward.promo_mode === "single" ? "selected" : ""}>Faqat bitta foydalanuvchiga</option>
+                  </select>
+                </label>
+              ` : ""}
               <div class="form-actions">
                 <button class="secondary-button" type="submit">Saqlash</button>
                 <button class="secondary-button danger-button" type="button" data-delete-spinner-reward="${escapeHtml(reward.id)}">O‘chirish</button>
@@ -1275,6 +1433,13 @@ function renderAdminSpinners() {
             </label>
             <label class="field"><span>UPcoin miqdori</span><input name="upcoins" type="number" min="1" value="10"></label>
             <label class="field"><span>Promokod ID</span><input name="promo_code_id" maxlength="36" placeholder="Promokod ichki ID si"></label>
+            <label class="field"><span>Promokod kimga beriladi</span>
+              <select name="promo_mode">
+                <option value="multi">Bir nechta foydalanuvchiga</option>
+                <option value="single">Faqat bitta foydalanuvchiga</option>
+              </select>
+            </label>
+            <p class="form-hint">“Faqat bitta” tanlansa kod g‘olibga darhol biriktiriladi va boshqa foydalanuvchiga ko‘rsatilmaydi.</p>
             <label class="field"><span>Tushish og‘irligi / % nisbati</span><input name="weight" type="number" min="1" max="100000" value="10" required></label>
             <button class="primary-button" type="submit">Qo‘shish</button>
             <div class="form-message" aria-live="polite"></div>
@@ -1329,8 +1494,34 @@ function renderAdminGames() {
 
 function renderAdminUsers() {
   const isSuperAdmin = profile?.admin_role === "super_admin";
-  const canManageCoins = profile?.admin_role === "super_admin" ||
-    (profile?.admin_permissions || []).includes("coins.manage");
+  const canCreditCoins = hasAdminPermission("coins.credit");
+  const canDeductCoins = hasAdminPermission("coins.deduct");
+  const canIssueSpinner = hasAdminPermission("spinners.create");
+  const formatLastSeen = value => {
+    if (!value) return "—";
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return "—";
+    if (adminUserLastSeenFormat === "absolute") {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Asia/Tashkent",
+        day: "2-digit",
+        month: "2-digit",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        hourCycle: "h23",
+      }).formatToParts(date);
+      const valueOf = type => parts.find(part => part.type === type)?.value || "";
+      return `${valueOf("day")}.${valueOf("month")}.${valueOf("year")} ${valueOf("hour")}:${valueOf("minute")}`;
+    }
+    const today = new Date(new Date().toLocaleString("en-US", { timeZone: "Asia/Tashkent" }));
+    const seen = new Date(date.toLocaleString("en-US", { timeZone: "Asia/Tashkent" }));
+    today.setHours(0, 0, 0, 0);
+    seen.setHours(0, 0, 0, 0);
+    const days = Math.max(0, Math.floor((today - seen) / 86400000));
+    const locale = profile?.language === "eng" ? "en" : profile?.language === "rus" ? "ru" : "uz";
+    return new Intl.RelativeTimeFormat(locale, { numeric: "auto" }).format(-days, "day");
+  };
   const rows = adminUsers.map(user => {
     const inactive = ["deleted", "replaced"].includes(user.status);
     const statusLabel = {
@@ -1348,6 +1539,7 @@ function renderAdminUsers() {
       <td>${escapeHtml(user.role)}</td>
       <td><span class="user-status ${user.status === "active" ? "" : "banned"}">${escapeHtml(statusLabel)}</span></td>
       <td>${escapeHtml(user.balance)} UPcoin</td>
+      ${adminUserLastSeenVisible ? `<td>${escapeHtml(formatLastSeen(user.last_seen_at))}</td>` : ""}
       <td>
         ${inactive ? `<span class="user-status banned">Profil qulflangan</span>` : `
         <details class="admin-editor admin-user-editor">
@@ -1377,10 +1569,24 @@ function renderAdminUsers() {
                 <div class="form-message" aria-live="polite"></div>
               </form>
             ` : ""}
-            ${canManageCoins ? `
+            ${canCreditCoins ? `
               <form class="admin-user-coins-form" data-telegram-id="${Number(user.telegram_id)}">
                 <label class="field"><span>UPcoin yuborish</span><input name="amount" type="number" min="1" step="1" inputmode="numeric" required></label>
                 <button class="secondary-button" type="submit">Yuborish</button>
+                <div class="form-message" aria-live="polite"></div>
+              </form>
+            ` : ""}
+            ${canDeductCoins ? `
+              <form class="admin-user-coins-deduct-form" data-telegram-id="${Number(user.telegram_id)}">
+                <label class="field"><span>UPcoin ayirish</span><input name="amount" type="number" min="1" step="1" inputmode="numeric" required></label>
+                <button class="secondary-button danger-button" type="submit">Ayirish</button>
+                <div class="form-message" aria-live="polite"></div>
+              </form>
+            ` : ""}
+            ${canIssueSpinner ? `
+              <form class="admin-user-spinner-form" data-telegram-id="${Number(user.telegram_id)}">
+                <label class="field"><span>Spinner aylanishlari</span><input name="spins_remaining" type="number" min="1" max="10" value="1" required></label>
+                <button class="secondary-button" type="submit">Spinner yuborish</button>
                 <div class="form-message" aria-live="polite"></div>
               </form>
             ` : ""}
@@ -1391,8 +1597,7 @@ function renderAdminUsers() {
     </tr>
   `;
   }).join("");
-  const canManageUsers = profile?.admin_role === "super_admin" ||
-    (profile?.admin_permissions || []).includes("users.manage");
+  const canManageUsers = hasAdminPermission("users.create");
   return `
     <section class="admin-page">
       <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
@@ -1402,6 +1607,18 @@ function renderAdminUsers() {
         <input name="query" type="search" placeholder="Ism, username yoki ID bo‘yicha qidirish" value="${escapeHtml(adminUserQuery)}">
         <button class="secondary-button" type="submit">Qidirish</button>
       </form>
+      <div class="admin-user-last-seen-controls">
+        <label class="permission-option">
+          <input type="checkbox" data-last-seen-visible ${adminUserLastSeenVisible ? "checked" : ""}>
+          <span>Oxirgi kirgan vaqtni ko‘rsatish</span>
+        </label>
+        <label class="field"><span>Ko‘rinish</span>
+          <select data-last-seen-format ${adminUserLastSeenVisible ? "" : "disabled"}>
+            <option value="relative" ${adminUserLastSeenFormat === "relative" ? "selected" : ""}>Nisbiy vaqt</option>
+            <option value="absolute" ${adminUserLastSeenFormat === "absolute" ? "selected" : ""}>Sana va vaqt</option>
+          </select>
+        </label>
+      </div>
       ${canManageUsers ? `
         <details class="admin-editor admin-create">
           <summary>＋ Foydalanuvchi qo‘shish</summary>
@@ -1426,6 +1643,7 @@ function renderAdminUsers() {
                 <th scope="col">Role</th>
                 <th scope="col">Status</th>
                 <th scope="col">Balans</th>
+                ${adminUserLastSeenVisible ? `<th scope="col">Oxirgi kirish</th>` : ""}
                 <th scope="col">Amallar</th>
               </tr>
             </thead>
@@ -1473,6 +1691,11 @@ function renderAdminAnnouncements() {
         <label class="field"><span>E’lon matni (4096 belgigacha)</span>
           <textarea name="text" rows="6" maxlength="4096" required></textarea>
         </label>
+        <div class="field">
+          <span>E’lon rasmi (ixtiyoriy)</span>
+          ${renderFileUploader()}
+          <p class="form-hint">Rasmli e’londa matn Telegram cheklovi sababli 1024 belgidan oshmasin.</p>
+        </div>
         <label class="field"><span>Qabul qiluvchilar</span>
           <select name="target_type">
             <option value="all">Barcha faol userlarga</option>
@@ -1517,20 +1740,23 @@ function renderAdminRewards() {
         <label class="field"><span>Taklif qilingan user bonusining eng ko‘pi (UPcoin)</span><input name="referral_invitee_max" type="number" min="1" step="1" value="${Number(settings.referral_invitee_max ?? 5)}" required></label>
         <label class="field"><span>Taklif qilgan user oladigan bonus (UPcoin)</span><input name="referral_referrer_upcoins" type="number" min="0" step="1" value="${Number(settings.referral_referrer_upcoins ?? 2)}" required></label>
         ${[
-          ["periodic_daily_upcoins", "Har kuni faol userlarga"],
-          ["periodic_weekly_upcoins", "Har hafta faol userlarga"],
-          ["periodic_monthly_upcoins", "Har oy faol userlarga"],
-          ["periodic_yearly_upcoins", "Har yili faol userlarga"],
-        ].map(([name, label]) => `
-          <label class="field"><span>${label} (0 = o‘chirilgan)</span><input name="${name}" type="number" min="0" step="1" value="${Number(settings[name] || 0)}" required></label>
+          ["daily", "Har kuni faol userlarga"],
+          ["weekly", "Har hafta faol userlarga"],
+          ["monthly", "Har oy faol userlarga"],
+          ["yearly", "Har yili faol userlarga"],
+        ].map(([period, label]) => `
+          <fieldset class="date-fields">
+            <legend>${label} bonus oralig‘i (ikkalasi 0 bo‘lsa — o‘chirilgan)</legend>
+            <label class="field"><span>Eng kami</span><input name="periodic_${period}_upcoins_min" type="number" min="0" step="1" value="${Number(settings[`periodic_${period}_upcoins_min`] || 0)}" required></label>
+            <label class="field"><span>Eng ko‘pi</span><input name="periodic_${period}_upcoins_max" type="number" min="0" step="1" value="${Number(settings[`periodic_${period}_upcoins_max`] || 0)}" required></label>
+          </fieldset>
         `).join("")}
-        <h3>Tashqi ro‘yxatdan o‘tish bonuslari</h3>
-        <label class="field"><span>Boshqa botda ro‘yxatdan o‘tganda UPcoin</span><input name="partner_bot_registration_upcoins" type="number" min="0" step="1" value="${Number(settings.partner_bot_registration_upcoins || 0)}" required></label>
+        <h3>Sayt va bot ro‘yxatdan o‘tish kampaniyalari</h3>
+        <p class="form-hint">Kampaniya egasi har bir tasdiqlangan ro‘yxatdan o‘tish uchun mukofot va umumiy budjetni Mini App’dagi kampaniya sahifasida belgilaydi. Sayt API manzili admin tomonidan sozlanadi; bot callback uchun maxfiy HMAC secret Worker’da saqlanadi.</p>
         <p class="form-hint">${adminRewards.partner_bot_webhook_configured
-          ? "Boshqa bot imzolangan callback orqali ulanadi. HMAC siri Worker secret sifatida sozlangan."
-          : "Callback ulanmagan. Worker’da PARTNER_BOT_WEBHOOK_SECRET secretini sozlang; sirni Mini App yoki chatga kiritmang."}</p>
-        <label class="field"><span>Saytda ro‘yxatdan o‘tganda UPcoin</span><input name="website_registration_upcoins" type="number" min="0" step="1" value="${Number(settings.website_registration_upcoins || 0)}" required></label>
-        <label class="field"><span>Sayt ro‘yxatdan o‘tish API URL’i (GET ?telegram_id=...)</span><input name="website_registration_api_url" type="url" inputmode="url" placeholder="https://example.com/api/telegram-registration" value="${escapeHtml(settings.website_registration_api_url || "")}"></label>
+          ? "Bot callback ulangan. Callback body’da campaign_id va registered event yuborilishi kerak."
+          : "Bot callback ulanmagan. Worker’da PARTNER_BOT_WEBHOOK_SECRET secretini sozlang; sirni Mini App yoki chatga kiritmang."}</p>
+        <label class="field"><span>Sayt ro‘yxatdan o‘tish API URL’i (GET ?telegram_id=...&amp;campaign_id=...)</span><input name="website_registration_api_url" type="url" inputmode="url" placeholder="https://example.com/api/telegram-registration" value="${escapeHtml(settings.website_registration_api_url || "")}"></label>
         <p class="form-hint">Javob JSON shaklida {"registered":true} bo‘lishi kerak. API HTTPS va ochiq server domenida joylashgan bo‘lsin. API tokeni kerak bo‘lsa, WEBSITE_REGISTRATION_API_TOKEN sifatida Worker secret qilib sozlang.</p>
         <button class="primary-button" type="submit">Bonus sozlamalarini saqlash</button>
         <div class="form-message" aria-live="polite"></div>
@@ -1570,7 +1796,10 @@ function renderPremiumPlanForm(plan = null) {
       ${field("invitee_upcoins", "Taklif qilingan user oladigan UPcoin")}
       ${field("stars_price", "Stars narxi")}
       ${field("uzs_price", "UZS narxi")}
-      ${field("usd_price_minor", "USD narxi (sentda, masalan 499 = $4.99)")}
+      <label class="field"><span>USD narxi</span>
+        <input name="usd_price" type="number" min="0" max="10000000" step="0.01"
+          value="${(Number(plan?.usd_price_minor || 0) / 100).toFixed(2)}" required>
+      </label>
       ${field("first_order_discount_percent", "Birinchi buyurtma chegirmasi (%)", 0, 100)}
       ${plan ? `<label class="permission-option"><input name="active" type="checkbox" ${plan.active ? "checked" : ""}><span>Tarifni sotuvda ko‘rsatish</span></label>` : ""}
       <button class="primary-button" type="submit">${plan ? "Tarifni saqlash" : "Premium qo‘shish"}</button>
@@ -1677,7 +1906,8 @@ function renderAdminOrders() {
 }
 
 function renderAdminPayments() {
-  const requestCards = adminPaymentRequests.map(request => `
+  const pendingRequests = adminPaymentRequests.filter(request => request.status === "pending");
+  const requestCards = adminPaymentRequests.filter(request => request.status !== "pending").map(request => `
     <article class="admin-payment-card">
       <div class="admin-order-heading">
         <div>
@@ -1694,14 +1924,17 @@ function renderAdminPayments() {
         <span>Yuborildi: ${escapeHtml(formatTashkent(request.created_at))}</span>
       </div>
       ${request.details ? `<p class="form-hint">${escapeHtml(request.details)}</p>` : ""}
-      ${request.status === "pending" ? `
-        <div class="form-actions">
-          <button class="primary-button" type="button" data-decide-topup="${escapeHtml(request.id)}" data-decision="approve">Tasdiqlash</button>
-          <button class="secondary-button danger-button" type="button" data-decide-topup="${escapeHtml(request.id)}" data-decision="reject">Rad etish</button>
-        </div>
-        <div class="form-message" aria-live="polite"></div>
-      ` : ""}
     </article>
+  `).join("");
+  const pendingRows = pendingRequests.map(request => `
+    <tr>
+      <td><input type="checkbox" name="topup_request_ids" value="${escapeHtml(request.id)}" aria-label="${escapeHtml(request.first_name || request.telegram_id)} to‘lovini tanlash"></td>
+      <td>${escapeHtml(request.first_name || request.username || request.telegram_id)}<br><small>ID: ${escapeHtml(request.telegram_id)}</small></td>
+      <td>${request.currency === "USD" ? `$${(Number(request.amount_minor) / 100).toFixed(2)}` : `${Number(request.amount_minor)} UZS`}</td>
+      <td>${Number(request.upcoins)} UPcoin</td>
+      <td>**** ${escapeHtml(request.card_last4)}</td>
+      <td>${escapeHtml(formatTashkent(request.created_at))}</td>
+    </tr>
   `).join("");
   const rows = adminPayments.map(payment => `
     <article class="admin-payment-card">
@@ -1733,8 +1966,26 @@ function renderAdminPayments() {
       <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
       ${adminSectionNav("payments")}
       ${adminPageHeader("To‘lovlar", "Karta orqali yuborilgan UPcoin so‘rovlarini tasdiqlang yoki rad eting; Stars tarixini ham ko‘ring.")}
-      <h3 class="section-title">Karta orqali to‘lov so‘rovlari</h3>
-      ${requestCards || `<div class="empty">Kutilayotgan to‘lov so‘rovlari yo‘q.</div>`}
+      <h3 class="section-title">Kutilayotgan karta to‘lovlari (${pendingRequests.length})</h3>
+      ${pendingRows ? `
+        <div class="bulk-payment-actions">
+          <label class="permission-option"><input type="checkbox" data-select-all-topups><span>Barchasini tanlash</span></label>
+          <button class="primary-button" type="button" data-bulk-topup-decision="approve">Tanlanganlarni tasdiqlash</button>
+          <button class="secondary-button danger-button" type="button" data-bulk-topup-decision="reject">Tanlanganlarni rad etish</button>
+          <p class="form-message" aria-live="polite"></p>
+        </div>
+        <div class="admin-users-table-wrap">
+          <table class="admin-users-table pending-payments-table" aria-label="Kutilayotgan karta to‘lovlari">
+            <thead><tr>
+              <th scope="col">Tanlash</th><th scope="col">Foydalanuvchi</th>
+              <th scope="col">To‘lov</th><th scope="col">UPcoin</th>
+              <th scope="col">Karta</th><th scope="col">Yuborilgan</th>
+            </tr></thead>
+            <tbody>${pendingRows}</tbody>
+          </table>
+        </div>
+      ` : `<div class="empty">Kutilayotgan to‘lov so‘rovlari yo‘q.</div>`}
+      ${requestCards ? `<h3 class="section-title">Ko‘rib chiqilgan so‘rovlar</h3><div class="admin-order-list">${requestCards}</div>` : ""}
       <form class="admin-payment-search search">
         <input name="query" type="search" placeholder="User, Telegram ID yoki tranzaksiya bo‘yicha qidirish" value="${escapeHtml(adminPaymentQuery)}">
         <button class="secondary-button" type="submit">Qidirish</button>
@@ -1900,21 +2151,47 @@ function renderAdminSubscriptions() {
 function renderAdminRoles() {
   if (!adminRoles) return `<div class="empty">Role ma’lumotlari yuklanmoqda...</div>`;
   const isSuperAdmin = profile?.admin_role === "super_admin";
-  const permissions = [
-    ["dashboard.view", "Dashboardni ko‘rish"],
-    ["users.manage", "Foydalanuvchilarni boshqarish"],
-    ["coins.manage", "UPcoin yuborish"],
-    ["orders.manage", "Buyurtmalarni boshqarish"],
-    ["payments.refund", "To‘lovlarni qaytarish"],
-    ["contests.manage", "Konkurslarni boshqarish"],
-    ["events.manage", "Tadbirlarni boshqarish"],
-    ["promocodes.manage", "Promokodlarni boshqarish"],
-    ["games.manage", "Test va o‘yinlarni boshqarish"],
-    ["announcements.manage", "E’lon yuborish"],
-    ["rewards.manage", "Referral, davriy bonus va chegirmalar"],
-    ["premium.manage", "Premium tariflari va to‘lovlari"],
-    ["subscriptions.manage", "Umumiy obunalarni boshqarish"],
-    ...(isSuperAdmin ? [["roles.manage", "Role yaratish va boshqarish"]] : []),
+  const operations = [
+    ["view", "Ko‘rish"],
+    ["create", "Yaratish"],
+    ["update", "O‘zgartirish"],
+    ["delete", "O‘chirish"],
+  ];
+  const permissionGroups = [
+    ["Dashboard", [["dashboard.view", "Ko‘rish"]]],
+    ...[
+      ["users", "Foydalanuvchilar"],
+      ["orders", "Buyurtmalar"],
+      ["contests", "Konkurslar"],
+      ["events", "Tadbirlar"],
+      ["promocodes", "Promokodlar"],
+      ["games", "Test va o‘yinlar"],
+      ["announcements", "E’lonlar"],
+      ["rewards", "Bonus va chegirmalar"],
+      ["premium", "Premium tariflari"],
+      ["subscriptions", "Obunalar"],
+      ["spinners", "Spinner"],
+      ["pricing", "UPcoin narxlari"],
+      ["payment_cards", "Admin kartalari"],
+      ["partner_api_keys", "Hamkor API kalitlari"],
+      ...(isSuperAdmin ? [["roles", "Rollar"]] : []),
+    ].map(([resource, label]) => [
+      label,
+      operations.map(([action, actionLabel]) => [
+        `${resource}.${action}`,
+        actionLabel,
+      ]),
+    ]),
+    ["UPcoin amallari", [
+      ["coins.view", "Ko‘rish"],
+      ["coins.credit", "Yuborish"],
+      ["coins.deduct", "Ayirish"],
+    ]],
+    ["To‘lovlar", [
+      ["payments.view", "Ko‘rish"],
+      ["payments.approve", "Tasdiqlash / rad etish"],
+      ["payments.refund", "Qaytarish"],
+    ]],
   ];
   const roleCards = adminRoles.roles.map(role => `
     <article class="role-card">
@@ -1928,23 +2205,27 @@ function renderAdminRoles() {
       <strong>${escapeHtml(admin.role)}</strong>
     </div>
   `).join("");
-  const canManageRoles = isSuperAdmin ||
-    (profile?.admin_permissions || []).includes("roles.manage");
+  const canCreateRoles = hasAdminPermission("roles.create");
   return `
     <section class="admin-page">
       <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
       ${adminSectionNav("roles")}
       ${adminPageHeader("Rollar", "Har bir administratorga faqat kerakli amallar uchun ruxsat bering.")}
-      ${canManageRoles ? `
+      ${canCreateRoles ? `
         <details class="admin-editor admin-create">
           <summary>＋ Yangi role yaratish</summary>
           <form class="role-form form-card">
             <label class="field"><span>Role nomi</span><input name="name" maxlength="32" pattern="[a-z][a-z0-9_]{2,31}" placeholder="support_admin" required></label>
-            <div class="permission-list">
-              ${permissions.map(([value, label]) => `
-                <label class="permission-option"><input type="checkbox" name="permissions" value="${value}"><span>${label}</span></label>
-              `).join("")}
-            </div>
+            ${permissionGroups.map(([group, items]) => `
+              <fieldset class="role-permission-group">
+                <legend>${group}</legend>
+                <div class="permission-list">
+                  ${items.map(([value, label]) => `
+                    <label class="permission-option"><input type="checkbox" name="permissions" value="${value}"><span>${label}</span></label>
+                  `).join("")}
+                </div>
+              </fieldset>
+            `).join("")}
             <button class="primary-button" type="submit">Role yaratish</button>
             <div class="form-message" aria-live="polite"></div>
           </form>
@@ -2014,6 +2295,7 @@ function renderAdminAi() {
         <label class="field"><span>AI yordamchiga xabar</span>
           <textarea name="message" rows="3" maxlength="4000" placeholder="Nima qilish kerakligini yozing..." required></textarea>
         </label>
+        <p class="form-hint">Qisqa yo‘llar: Enter — yuborish · Ctrl+J — tarixni tozalash · Shift+Enter — yangi qator</p>
         <button class="primary-button" type="submit" ${adminAiSending ? "disabled" : ""}>Yuborish</button>
         <button class="secondary-button" type="button" data-ai-clear>Chat tarixini tozalash</button>
       </form>
@@ -2059,9 +2341,7 @@ function renderAdminPanel() {
       <small>${escapeHtml(String(item.day).slice(5))}</small>
     </div>
   `).join("");
-  const permissions = profile?.admin_permissions || [];
-  const isSuperAdmin = profile?.admin_role === "super_admin";
-  const can = permission => isSuperAdmin || permissions.includes(permission);
+  const can = hasAdminPermission;
   return `
     <section class="admin-page">
       <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
@@ -2158,6 +2438,8 @@ function render() {
   }
   if (activeTab === "create") page.innerHTML = `${subscriptionPrompt}${renderCreateOrder()}`;
   if (activeTab === "profile") page.innerHTML = `${subscriptionPrompt}${renderProfile()}`;
+  if (activeTab === "premium") page.innerHTML = `${subscriptionPrompt}${renderPremiumPage()}`;
+  if (activeTab === "campaigns") page.innerHTML = `${subscriptionPrompt}${renderRegistrationCampaigns()}`;
   if (activeTab === "settings") page.innerHTML = renderSettings();
   if (activeTab === "spinner") page.innerHTML = renderSpinner();
   if (activeTab === "topup") page.innerHTML = `${subscriptionPrompt}${renderTopup()}`;
@@ -2196,6 +2478,7 @@ function render() {
   bindPromoForms();
   bindProfileForms();
   bindWebsiteRegistrationClaim();
+  bindRegistrationCampaignForms();
   bindQuizForms();
   bindContestJoin();
   bindContestForms();
@@ -2254,7 +2537,8 @@ function bindTabActions() {
 }
 
 function bindAdminAiForms() {
-  page.querySelector(".admin-ai-form")?.addEventListener("submit", async event => {
+  const form = page.querySelector(".admin-ai-form");
+  form?.addEventListener("submit", async event => {
     event.preventDefault();
     const form = event.currentTarget;
     const message = new FormData(form).get("message")?.toString().trim();
@@ -2301,6 +2585,18 @@ function bindAdminAiForms() {
       adminAiError = error.message;
     }
     render();
+  });
+  form?.elements.message.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.ctrlKey && event.key.toLowerCase() === "j") {
+      event.preventDefault();
+      page.querySelector("[data-ai-clear]")?.click();
+      return;
+    }
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      form.requestSubmit();
+    }
   });
 }
 
@@ -2360,28 +2656,26 @@ async function openAdminPanel() {
   activeTab = "admin";
   adminData = null;
   adminError = "";
-  const permissions = profile?.admin_permissions || [];
-  const isSuperAdmin = profile?.admin_role === "super_admin";
-  const can = permission => isSuperAdmin || permissions.includes(permission);
+  const can = hasAdminPermission;
   const sections = [
     ["overview", "dashboard.view"],
-    ["orders", "orders.manage"],
-    ["payments", "payments.refund"],
-    ["cards", "payments.refund"],
-    ["users", "users.manage"],
-    ["coins", "coins.manage"],
-    ["pricing", "coins.manage"],
-    ["partner-api-keys", "coins.manage"],
-    ["events", "events.manage"],
-    ["contests", "contests.manage"],
-    ["promocodes", "promocodes.manage"],
-    ["games", "games.manage"],
-    ["spinners", "coins.manage"],
-    ["announcements", "announcements.manage"],
-    ["rewards", "rewards.manage"],
-    ["premium", "premium.manage"],
-    ["subscriptions", "subscriptions.manage"],
-    ["roles", "roles.manage"],
+    ["orders", "orders.view"],
+    ["payments", "payments.view"],
+    ["cards", "payment_cards.view"],
+    ["users", "users.view"],
+    ["coins", "coins.view"],
+    ["pricing", "pricing.view"],
+    ["partner-api-keys", "partner_api_keys.view"],
+    ["events", "events.view"],
+    ["contests", "contests.view"],
+    ["promocodes", "promocodes.view"],
+    ["games", "games.view"],
+    ["spinners", "spinners.view"],
+    ["announcements", "announcements.view"],
+    ["rewards", "rewards.view"],
+    ["premium", "premium.view"],
+    ["subscriptions", "subscriptions.view"],
+    ["roles", "roles.view"],
   ];
   const firstSection = sections.find(([, permission]) => can(permission));
   if (!firstSection) {
@@ -2529,6 +2823,7 @@ function bindSpinnerForms() {
             label: data.get("label"),
             weight: Number(data.get("weight")),
             upcoins: Number(data.get("upcoins") || 0),
+            promo_mode: data.get("promo_mode")?.toString() || "multi",
           }),
         });
         await openAdminSection("spinners");
@@ -2565,6 +2860,7 @@ function bindSpinnerForms() {
           reward_type: data.get("reward_type"),
           upcoins: Number(data.get("upcoins") || 0),
           promo_code_id: data.get("promo_code_id")?.toString().trim() || undefined,
+          promo_mode: data.get("promo_mode")?.toString() || "multi",
           weight: Number(data.get("weight")),
         }),
       });
@@ -2642,6 +2938,45 @@ function bindAdminForms() {
         message.className = "form-message error";
         button.disabled = false;
       }
+    });
+  });
+  const selectAllTopups = page.querySelector("[data-select-all-topups]");
+  selectAllTopups?.addEventListener("change", event => {
+    page.querySelectorAll('input[name="topup_request_ids"]')
+      .forEach(input => { input.checked = event.currentTarget.checked; });
+  });
+  page.querySelectorAll("[data-bulk-topup-decision]").forEach(button => {
+    button.addEventListener("click", async () => {
+      const selected = [...page.querySelectorAll('input[name="topup_request_ids"]:checked')];
+      const message = page.querySelector(".bulk-payment-actions .form-message");
+      if (!selected.length) {
+        message.textContent = "Avval kamida bitta to‘lovni tanlang.";
+        message.className = "form-message error";
+        return;
+      }
+      const decision = button.dataset.bulkTopupDecision;
+      const verb = decision === "approve" ? "tasdiqlash" : "rad etish";
+      if (!await confirmDelete(`${selected.length} ta tanlangan to‘lovni ${verb}ni tasdiqlaysizmi?`)) return;
+      const buttons = [...page.querySelectorAll("[data-bulk-topup-decision]")];
+      buttons.forEach(item => { item.disabled = true; });
+      message.textContent = "Tanlangan to‘lovlar qayta ishlanmoqda...";
+      message.className = "form-message";
+      const outcomes = await Promise.allSettled(selected.map(input => api(
+        `/api/admin/me/upcoin-requests/${encodeURIComponent(input.value)}`,
+        { method: "POST", body: JSON.stringify({ decision }) },
+      )));
+      const succeeded = outcomes.filter(result => result.status === "fulfilled").length;
+      const failures = outcomes
+        .map((result, index) => result.status === "rejected"
+          ? `${selected[index].value}: ${result.reason.message}`
+          : "")
+        .filter(Boolean);
+      notice = `${succeeded} ta to‘lov ${decision === "approve" ? "tasdiqlandi" : "rad etildi"}.`;
+      if (failures.length) {
+        notice += ` ${failures.length} tasi bajarilmadi: ${failures.join("; ")}`;
+      }
+      await loadAdminPayments(true);
+      render();
     });
   });
 
@@ -3034,6 +3369,52 @@ function bindAdminUserForms() {
       );
     });
   });
+
+  page.querySelectorAll(".admin-user-coins-deduct-form").forEach(form => {
+    form.addEventListener("submit", event => {
+      event.preventDefault();
+      sendAdminCoinsDeduct(
+        form.dataset.telegramId,
+        form.elements.amount.value,
+        form.querySelector(".form-message"),
+        form.querySelector('button[type="submit"]'),
+      );
+    });
+  });
+
+  page.querySelectorAll(".admin-user-spinner-form").forEach(form => {
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector(".form-message");
+      button.disabled = true;
+      try {
+        await api("/api/admin/me/spinners/issue", {
+          method: "POST",
+          body: JSON.stringify({
+            telegram_id: Number(form.dataset.telegramId),
+            spins_remaining: Number(form.elements.spins_remaining.value),
+            source: "admin_user_management",
+          }),
+        });
+        notice = "Spinner foydalanuvchiga yuborildi.";
+        await openAdminSection("users");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  });
+
+  page.querySelector("[data-last-seen-visible]")?.addEventListener("change", event => {
+    adminUserLastSeenVisible = event.currentTarget.checked;
+    render();
+  });
+  page.querySelector("[data-last-seen-format]")?.addEventListener("change", event => {
+    adminUserLastSeenFormat = event.currentTarget.value;
+    render();
+  });
 }
 
 async function sendAdminCoins(telegramId, amount, message, button) {
@@ -3045,6 +3426,24 @@ async function sendAdminCoins(telegramId, amount, message, button) {
       body: JSON.stringify({ amount: Number(amount) }),
     });
     notice = `${amount} UPcoin yuborildi.`;
+    await openAdminSection(adminSection);
+  } catch (error) {
+    message.textContent = error.message;
+    message.className = "form-message error";
+    button.disabled = false;
+  }
+}
+
+async function sendAdminCoinsDeduct(telegramId, amount, message, button) {
+  if (!await confirmDelete(`${amount} UPcoinni ushbu foydalanuvchi balansidan ayirasizmi?`)) return;
+  button.disabled = true;
+  message.textContent = "";
+  try {
+    await api(`/api/admin/me/users/${encodeURIComponent(telegramId)}/upcoins/deduct`, {
+      method: "POST",
+      body: JSON.stringify({ amount: Number(amount) }),
+    });
+    notice = `${amount} UPcoin foydalanuvchi balansidan ayrildi.`;
     await openAdminSection(adminSection);
   } catch (error) {
     message.textContent = error.message;
@@ -3091,6 +3490,7 @@ function bindAdminCoinsForms() {
 function bindAnnouncementForms() {
   const form = page.querySelector(".admin-announcement-form");
   if (!form) return;
+  bindFileUploader(form);
   const targetType = form.elements.target_type;
   const idField = form.querySelector(".announcement-target-id");
   const roleField = form.querySelector(".announcement-target-role");
@@ -3114,7 +3514,14 @@ function bindAnnouncementForms() {
       target_value: targetType.value === "telegram_id"
         ? form.elements.telegram_id.value
         : targetType.value === "role" ? form.elements.role.value : "",
+      image_data: form.elements.image_data.value || null,
     };
+    if (body.image_data && body.text.length > 1024) {
+      message.textContent = "Rasmli e’lon matni 1024 belgidan oshmasin.";
+      message.className = "form-message error";
+      button.disabled = false;
+      return;
+    }
     try {
       const result = await api("/api/admin/me/announcements", {
         method: "POST",
@@ -3219,7 +3626,7 @@ function bindRewardAndPremiumForms() {
         invitee_upcoins: Number(form.elements.invitee_upcoins.value),
         stars_price: Number(form.elements.stars_price.value),
         uzs_price: Number(form.elements.uzs_price.value),
-        usd_price_minor: Number(form.elements.usd_price_minor.value),
+        usd_price_minor: Math.round(Number(form.elements.usd_price.value) * 100),
         first_order_discount_percent: Number(form.elements.first_order_discount_percent.value),
         active: form.elements.active ? form.elements.active.checked : true,
       };
@@ -3763,6 +4170,96 @@ function bindWebsiteRegistrationClaim() {
   });
 }
 
+async function loadRegistrationCampaigns() {
+  registrationCampaignLoading = true;
+  registrationCampaignError = "";
+  if (activeTab === "campaigns") render();
+  try {
+    registrationCampaignData = await api("/api/me/registration-campaigns");
+  } catch (error) {
+    registrationCampaignError = error.message;
+  } finally {
+    registrationCampaignLoading = false;
+    if (activeTab === "campaigns") render();
+  }
+}
+
+function bindRegistrationCampaignForms() {
+  const form = page.querySelector(".registration-campaign-form");
+  if (form) {
+    const updateBudget = () => {
+      const reward = Number(form.elements.reward_upcoins.value) || 0;
+      const target = Number(form.elements.target_registrations.value) || 0;
+      const budget = reward * target;
+      const output = form.querySelector("[data-campaign-budget]");
+      if (output) output.textContent = `${Number.isSafeInteger(budget) ? budget : "—"} UPcoin`;
+    };
+    form.elements.reward_upcoins.addEventListener("input", updateBudget);
+    form.elements.target_registrations.addEventListener("input", updateBudget);
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const button = form.querySelector('button[type="submit"]');
+      const message = form.querySelector(".form-message");
+      button.disabled = true;
+      message.textContent = "";
+      try {
+        await api("/api/me/registration-campaigns", {
+          method: "POST",
+          body: JSON.stringify({
+            title: form.elements.title.value,
+            integration: form.elements.integration.value,
+            target_url: form.elements.target_url.value,
+            reward_upcoins: Number(form.elements.reward_upcoins.value),
+            target_registrations: Number(form.elements.target_registrations.value),
+          }),
+        });
+        notice = "Kampaniya yaratildi va budjet balansdan ajratildi.";
+        await loadRegistrationCampaigns();
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+        button.disabled = false;
+      }
+    });
+  }
+  page.querySelectorAll("[data-claim-registration-campaign]").forEach(button => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const result = await api(
+          `/api/me/registration-campaigns/${encodeURIComponent(button.dataset.claimRegistrationCampaign)}/claim`,
+          { method: "POST", body: "{}" },
+        );
+        notice = result.credited
+          ? `${result.amount} UPcoin balansingizga qo‘shildi.`
+          : "Bu xizmat bonusi avval olingan.";
+        await loadData();
+        await loadRegistrationCampaigns();
+      } catch (error) {
+        registrationCampaignError = error.message;
+        render();
+      }
+    });
+  });
+  page.querySelectorAll("[data-cancel-registration-campaign]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Kampaniyani bekor qilib, qolgan budjetni qaytarasizmi?")) return;
+      button.disabled = true;
+      try {
+        await api(
+          `/api/me/registration-campaigns/${encodeURIComponent(button.dataset.cancelRegistrationCampaign)}/cancel`,
+          { method: "POST", body: "{}" },
+        );
+        notice = "Kampaniya bekor qilindi. Ishlatilmagan budjet balansga qaytarildi.";
+        await loadRegistrationCampaigns();
+      } catch (error) {
+        registrationCampaignError = error.message;
+        render();
+      }
+    });
+  });
+}
+
 function bindQuizForms() {
   page.querySelectorAll(".quiz-play-form").forEach(form => {
     form.addEventListener("submit", async event => {
@@ -4113,6 +4610,22 @@ function bindSubscriptionForms() {
 
 function bindRoleForms() {
   const createRoleForm = page.querySelector(".role-form");
+  createRoleForm?.querySelectorAll('input[name="permissions"]').forEach(input => {
+    input.addEventListener("change", () => {
+      if (input.value.endsWith(".create") && input.checked) {
+        const viewValue = input.value.replace(/\.create$/, ".view");
+        const view = [...createRoleForm.querySelectorAll('input[name="permissions"]')]
+          .find(permission => permission.value === viewValue);
+        if (view) view.checked = true;
+      }
+      if (input.value.endsWith(".view") && !input.checked) {
+        const createValue = input.value.replace(/\.view$/, ".create");
+        const create = [...createRoleForm.querySelectorAll('input[name="permissions"]')]
+          .find(permission => permission.value === createValue);
+        if (create?.checked) input.checked = true;
+      }
+    });
+  });
   createRoleForm?.addEventListener("submit", async event => {
     event.preventDefault();
     const message = createRoleForm.querySelector(".form-message");
@@ -4287,7 +4800,9 @@ function bindSearch() {
       ? renderOrderList(selected, "Buyurtmalar tarixi hozircha bo‘sh.", search.value)
       : ordersView === "market"
         ? renderMarketplaceOrders(search.value)
-        : renderOrderList(selected, "Faol buyurtmalar topilmadi.", search.value);
+        : ordersView === "subscribed"
+          ? renderSubscribedOrders(search.value)
+          : renderOrderList(selected, "Faol buyurtmalar topilmadi.", search.value);
     bindOrderDetails();
     bindMarketplaceVerification();
   });
@@ -4296,7 +4811,9 @@ function bindSearch() {
 function bindOrderViewSwitch() {
   page.querySelectorAll("[data-orders-view]").forEach(button => {
     button.addEventListener("click", () => {
-      ordersView = button.dataset.ordersView === "market" ? "market" : "mine";
+      ordersView = ["mine", "market", "subscribed"].includes(button.dataset.ordersView)
+        ? button.dataset.ordersView
+        : "mine";
       render();
     });
   });
@@ -4583,6 +5100,7 @@ async function loadData() {
   ]);
   allOrders = ordersData.orders;
   marketOrders = marketplaceData.orders;
+  subscribedOrders = marketplaceData.subscribed_orders || [];
   const previousBalance = Number(profile?.balance || 0);
   profile = profileData.profile;
   if (previousBalance > 0 && Number(profile.balance || 0) > previousBalance) {

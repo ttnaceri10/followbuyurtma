@@ -54,8 +54,8 @@ h1 { margin: 2px 0 0; font-size: 26px; }
 }
 .search input:focus, .field input:focus { border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(53,215,255,.08); }
 .orders { display: grid; gap: 10px; }
-.order-view-switch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; padding: 5px; border: 1px solid var(--line); border-radius: 14px; background: rgba(17,21,33,.8); }
-.order-view-switch button { min-height: 42px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; font-weight: 700; cursor: pointer; }
+.order-view-switch { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; padding: 5px; border: 1px solid var(--line); border-radius: 14px; background: rgba(17,21,33,.8); }
+.order-view-switch button { min-height: 42px; padding: 4px; border: 1px solid transparent; border-radius: 10px; background: transparent; color: var(--muted); font: inherit; font-size: 11px; font-weight: 700; cursor: pointer; }
 .order-view-switch button span { margin-left: 4px; color: var(--cyan); }
 .order-view-switch button.active { border-color: rgba(53,215,255,.3); background: rgba(53,215,255,.08); color: var(--text); }
 .orders-help { padding: 0 2px; }
@@ -66,6 +66,7 @@ h1 { margin: 2px 0 0; font-size: 26px; }
 .section-count { display: grid; min-width: 30px; height: 30px; place-items: center; padding: 0 8px; border: 1px solid var(--line); border-radius: 99px; color: var(--cyan); font-size: 12px; font-weight: 800; }
 .market-orders { display: grid; gap: 12px; }
 .market-order { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 13px; padding: 12px; border: 1px solid var(--line); border-radius: 17px; background: linear-gradient(145deg, rgba(53,215,255,.06), var(--card) 50%); }
+.subscribed-order { grid-template-columns: minmax(0, 1fr); }
 .market-order-image { width: 88px; height: 88px; border-radius: 14px; object-fit: cover; background: #141a27; }
 .market-order-content { display: grid; min-width: 0; gap: 8px; }
 .market-order-heading, .admin-order-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
@@ -241,6 +242,9 @@ th { color: var(--muted); font-weight: 700; }
 .role-card { display: grid; gap: 5px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .role-card span { color: var(--muted); font-size: 12px; }
 .permission-list { display: grid; gap: 8px; }
+.role-permission-group { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
+.role-permission-group legend { padding: 0 6px; color: var(--muted); font-weight: 700; }
+.role-permission-group .permission-list { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 .permission-option { display: flex; align-items: center; gap: 9px; color: var(--text); font-size: 13px; }
 .permission-option input { accent-color: var(--cyan); width: 16px; height: 16px; }
 .admin-ai-notice { padding: 11px 13px; border: 1px solid rgba(53,215,255,.2); border-radius: 12px; background: rgba(53,215,255,.05); color: var(--muted); font-size: 12px; line-height: 1.5; }
@@ -306,6 +310,10 @@ th { color: var(--muted); font-weight: 700; }
 .admin-user-edit-form, .admin-user-coins-form { display: grid; gap: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
 .admin-user-coins-form { grid-template-columns: 1fr auto; align-items: end; }
 .admin-user-coins-form .form-message { grid-column: 1 / -1; }
+.admin-user-last-seen-controls { display: grid; grid-template-columns: 1fr minmax(160px, 240px); gap: 12px; align-items: end; }
+.bulk-payment-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 12px; }
+.bulk-payment-actions .form-message { flex-basis: 100%; }
+.pending-payments-table { min-width: 760px; }
 .event-card h3 { margin: 0; font-size: 17px; }
 .event-card { border-color: rgba(157,114,255,.24); }
 .event-image { display: block; width: 100%; max-height: 240px; border-radius: 12px; object-fit: cover; }

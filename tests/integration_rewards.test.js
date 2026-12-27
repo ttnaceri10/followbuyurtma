@@ -49,10 +49,11 @@ test("partner bot callbacks require a fresh HMAC signature over the exact reques
   assert.equal(await verifyPartnerBotSignature(body, timestamp, signature, "", nowMs), false);
 });
 
-test("partner bot registration callback grants a configured bonus only once", async () => {
+test("partner bot callbacks credit the campaign-funded reward only once per user", async () => {
   const secret = "callback-test-secret";
   const telegramId = 987654321;
-  const claims = new Set();
+  const campaignId = "6a2af5f3-c74c-4c64-98a8-88e461e50411";
+  let claimed = false;
   const db = {
     prepare(query) {
       return {
@@ -60,12 +61,25 @@ test("partner bot registration callback grants a configured bonus only once", as
           return {
             query,
             values,
-            all: async () => query.includes("SELECT key, value FROM settings")
-              ? { results: [{ key: "partner_bot_registration_upcoins", value: "7" }] }
-              : { results: [] },
-            first: async () => query.includes("FROM integration_reward_claims")
-              ? { telegram_id: telegramId }
-              : null,
+            all: async () => ({ results: [] }),
+            first: async () => {
+              if (query.includes("FROM registration_campaigns")) {
+                return {
+                  id: campaignId,
+                  owner_telegram_id: 1,
+                  integration: "partner_bot",
+                  reward_upcoins: 7,
+                  target_registrations: 5,
+                  completed_registrations: Number(claimed),
+                  remaining_upcoins: claimed ? 28 : 35,
+                  status: "active",
+                };
+              }
+              if (query.includes("FROM registration_campaign_claims")) {
+                return claimed ? { telegram_id: telegramId } : null;
+              }
+              return null;
+            },
           };
         },
       };
@@ -74,11 +88,10 @@ test("partner bot registration callback grants a configured bonus only once", as
       if (statements.some(statement => statement.query.includes("INSERT INTO users"))) {
         return statements.map(() => ({ meta: { changes: 1 } }));
       }
-      const claimStatement = statements[0];
-      if (claims.has(`${claimStatement.values[0]}:${claimStatement.values[1]}`)) {
+      if (claimed) {
         return statements.map(() => ({ meta: { changes: 0 } }));
       }
-      claims.add(`${claimStatement.values[0]}:${claimStatement.values[1]}`);
+      claimed = true;
       return statements.map(() => ({ meta: { changes: 1 } }));
     },
   };
@@ -92,7 +105,11 @@ test("partner bot registration callback grants a configured bonus only once", as
   };
 
   async function sendCallback() {
-    const body = JSON.stringify({ event: "registered", telegram_id: telegramId });
+    const body = JSON.stringify({
+      event: "registered",
+      telegram_id: telegramId,
+      campaign_id: campaignId,
+    });
     const timestamp = String(Math.floor(Date.now() / 1000));
     const key = await crypto.subtle.importKey(
       "raw",
