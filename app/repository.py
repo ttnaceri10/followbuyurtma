@@ -34,18 +34,26 @@ class Repository:
                 "INSERT OR IGNORE INTO wallets (telegram_id, balance) VALUES (?, 0)",
                 (telegram_id,),
             )
-            connection.execute(
-                """
-                UPDATE users
-                SET id=(
-                  SELECT COALESCE(MAX(existing.id), 99999999) + 1
-                  FROM users AS existing
-                  WHERE existing.telegram_id != users.telegram_id
+            for _ in range(25):
+                internal_id = secrets.randbelow(900_000_000) + 100_000_000
+                updated = connection.execute(
+                    """
+                    UPDATE users SET id = ?
+                    WHERE telegram_id = ? AND status = 'active' AND id IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM users WHERE id = ?)
+                    """,
+                    (internal_id, telegram_id, internal_id),
                 )
-                WHERE telegram_id = ? AND id IS NULL
-                """,
-                (telegram_id,),
-            )
+                if updated.rowcount == 1:
+                    break
+                existing = connection.execute(
+                    "SELECT id, status FROM users WHERE telegram_id = ?",
+                    (telegram_id,),
+                ).fetchone()
+                if not existing or existing["id"] is not None or existing["status"] != "active":
+                    break
+            else:
+                raise RuntimeError("Could not allocate a unique nine-digit user ID")
 
     def get_user_profile(self, telegram_id: int) -> dict:
         with self.database.connect() as connection:

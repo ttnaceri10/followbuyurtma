@@ -141,7 +141,7 @@ const phrases = [
   ["Telegram ID o‘zgartirish", "Изменить Telegram ID", "Change Telegram ID"],
   ["Akkauntni o‘chirish", "Удалить аккаунт", "Delete account"],
   ["Yangi Telegram ID", "Новый Telegram ID", "New Telegram ID"],
-  ["UPcoin xarid qilish", "Купить UPcoin", "Buy UPcoin"],
+  ["UPcoin sotib olish", "Купить UPcoin", "Buy UPcoin"],
   ["UPcoin yoki to‘lov miqdorini kiriting. Narxlar admin belgilagan tarif asosida hisoblanadi.", "Укажите количество UPcoin или сумму оплаты. Цена рассчитывается по тарифу администратора.", "Enter UPcoin or payment amount. Prices use the rate set by the administrator."],
   ["Admin narxni sozlamagan", "Администратор не настроил цену", "Price not configured by admin"],
   ["UPcoin miqdori", "Количество UPcoin", "UPcoin amount"],

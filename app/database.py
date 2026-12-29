@@ -21,6 +21,24 @@ class Database:
         migration = Path(__file__).resolve().parent.parent / "migrations" / "0001_init.sql"
         with self.connect() as connection:
             connection.executescript(migration.read_text(encoding="utf-8"))
+            wallet_schema = connection.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='wallets'"
+            ).fetchone()
+            if wallet_schema and "CHECK (balance >= 0)" in wallet_schema["sql"]:
+                connection.executescript("""
+                    CREATE TABLE wallets_without_balance_floor (
+                      telegram_id INTEGER PRIMARY KEY,
+                      balance INTEGER NOT NULL DEFAULT 0,
+                      updated_at TEXT NOT NULL DEFAULT
+                        (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+                      FOREIGN KEY (telegram_id) REFERENCES users(telegram_id)
+                    );
+                    INSERT INTO wallets_without_balance_floor
+                      (telegram_id, balance, updated_at)
+                    SELECT telegram_id, balance, updated_at FROM wallets;
+                    DROP TABLE wallets;
+                    ALTER TABLE wallets_without_balance_floor RENAME TO wallets;
+                """)
             columns = {
                 row["name"] for row in connection.execute("PRAGMA table_info(users)")
             }
@@ -88,6 +106,22 @@ class Database:
                   SELECT RAISE(ABORT, 'Internal user ID must be nine digits');
                 END;
             """)
+            randomized_ids = connection.execute(
+                "SELECT value FROM settings WHERE key='internal_user_ids_randomized_v1'"
+            ).fetchone()
+            if randomized_ids is None:
+                randomized_ids_migration = (
+                    Path(__file__).resolve().parent.parent
+                    / "migrations"
+                    / "0034_random_internal_user_ids.sql"
+                )
+                connection.executescript(
+                    randomized_ids_migration.read_text(encoding="utf-8")
+                )
+                connection.execute(
+                    "INSERT INTO settings (key, value) VALUES (?, ?)",
+                    ("internal_user_ids_randomized_v1", "1"),
+                )
             referral_migration = (
                 Path(__file__).resolve().parent.parent
                 / "migrations"

@@ -1323,6 +1323,49 @@ async function hashSpinnerToken(token) {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+function randomInternalUserId() {
+  const range = 900_000_000;
+  const ceiling = Math.floor(0x1_0000_0000 / range) * range;
+  const value = new Uint32Array(1);
+  do {
+    crypto.getRandomValues(value);
+  } while (value[0] >= ceiling);
+  return 100_000_000 + (value[0] % range);
+}
+
+async function ensureInternalUserId(db, telegramId) {
+  const currentUser = await db.prepare(
+    "SELECT id, status FROM users WHERE telegram_id = ?",
+  ).bind(telegramId).first();
+  if (!currentUser || currentUser.id !== null || currentUser.status !== "active") {
+    return;
+  }
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    const candidate = randomInternalUserId();
+    const result = await db.prepare(`
+      UPDATE users SET id = ?
+      WHERE telegram_id = ? AND status = 'active' AND id IS NULL
+        AND NOT EXISTS (SELECT 1 FROM users WHERE id = ?)
+    `).bind(candidate, telegramId, candidate).run();
+    if (result.meta.changes === 1) return;
+    const user = await db.prepare(
+      "SELECT id, status FROM users WHERE telegram_id = ?",
+    ).bind(telegramId).first();
+    if (!user || user.id !== null || user.status !== "active") return;
+  }
+  throw new Error("Could not allocate a unique nine-digit user ID");
+}
+
+export function normalizeSpinnerWeight(value) {
+  const weight = Number(value);
+  const scaledWeight = Math.round(weight * 100);
+  if (!Number.isFinite(weight) || weight <= 0 || weight > 100_000 ||
+      Math.abs(weight * 100 - scaledWeight) > 1e-8) {
+    throw authError("Spinner og'irligi 0.01-100000 oralig'ida bo'lishi kerak", 400);
+  }
+  return scaledWeight;
+}
+
 async function hashPartnerApiKey(key) {
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
@@ -1366,7 +1409,11 @@ async function issueAutomaticSpinner(db, env, telegramId, source) {
 function chooseWeightedSpinnerReward(rewards) {
   const active = rewards.filter(reward => Number(reward.active) === 1);
   if (!active.length) throw new Error("Faol spinner mukofoti yo'q");
-  const total = active.reduce((sum, reward) => sum + Number(reward.weight), 0);
+  const weights = active.map(reward => Number(reward.weight));
+  if (weights.some(weight => !Number.isSafeInteger(weight) || weight < 1)) {
+    throw new Error("Spinner og'irliklari noto'g'ri");
+  }
+  const total = weights.reduce((sum, weight) => sum + weight, 0);
   let sample;
   try {
     sample = secureRandomIndex(total);
@@ -1374,8 +1421,9 @@ function chooseWeightedSpinnerReward(rewards) {
     sample = Math.floor(Math.random() * total);
   }
   let cursor = 0;
-  for (const reward of active) {
-    cursor += Number(reward.weight);
+  for (let index = 0; index < active.length; index += 1) {
+    const reward = active[index];
+    cursor += weights[index];
     if (sample < cursor) return reward;
   }
   return active[active.length - 1];
@@ -2141,8 +2189,15 @@ async function hashToken(value) {
     .join("");
 }
 
-function discountAmount(total, percent) {
-  return Number(BigInt(total) * BigInt(percent) / 100n);
+export function discountAmount(total, percent) {
+  const scaledPercent = BigInt(Math.round(Number(percent) * 100));
+  return Number(BigInt(total) * scaledPercent / 10_000n);
+}
+
+export function isValidPercentage(value, minimum, maximum) {
+  const scaledValue = Math.round(value * 100);
+  return Number.isFinite(value) && value >= minimum && value <= maximum &&
+    Math.abs(value * 100 - scaledValue) < 1e-8;
 }
 
 async function getOrderDiscountSelection(db, telegramId, now) {
@@ -2489,6 +2544,14 @@ async function verifyOrderSubscription(db, env, orderId, user) {
 }
 
 async function checkRequiredSubscriptions(db, telegramId, botToken) {
+  const premium = await db.prepare(`
+    SELECT EXISTS (
+      SELECT 1 FROM premium_memberships
+      WHERE telegram_id=? AND status='active'
+        AND starts_at<=? AND expires_at>?
+    ) AS active
+  `).bind(telegramId, new Date().toISOString(), new Date().toISOString()).first();
+  if (premium?.active === 1) return [];
   const channels = await db.prepare(`
     SELECT chat_username FROM subscription_channels
     WHERE subscription_type = 'required' ORDER BY id
@@ -2696,12 +2759,7 @@ async function ensureUser(db, user) {
       )
     `).bind(user.id, user.id),
     db.prepare(`
-      UPDATE users SET id = (
-          SELECT COALESCE(MAX(existing.id), 99999999) + 1
-          FROM users AS existing
-          WHERE existing.telegram_id != users.telegram_id
-        ),
-        last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+      UPDATE users SET last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
       WHERE telegram_id = ? AND status = 'active' AND id IS NULL
     `).bind(user.id),
   ];
@@ -2733,6 +2791,7 @@ async function ensureUser(db, user) {
     );
   }
   await db.batch(statements);
+  await ensureInternalUserId(db, user.id);
 }
 
 function randomReferralBonus(minimum, maximum) {
@@ -3321,9 +3380,9 @@ async function handleTelegramStartFallback(update, env) {
               [{ text: "🌐 Change language" }],
             ]
           : [
-              [{ text: "OPEN" }, { text: "💎 UPcoin olish" }],
+              [{ text: "OPEN" }, { text: "💎 UPcoin sotib olish" }],
               [{ text: "📦 Buyurtmalarim" }, { text: "💰 Balans" }],
-              [{ text: "📨 Do‘st taklif qilish" }, { text: "UPcoin ishlash" }],
+              [{ text: "📨 Do‘st taklif qilish" }, { text: "💸 UPcoin ishlash" }],
               [{ text: "🌐 Tilni o'zgartirish" }],
             ];
       await telegramApi(env, "sendMessage", {
@@ -4098,7 +4157,8 @@ async function handleRequest(request, env) {
         username: typeof body.username === "string" ? body.username : null,
         first_name: typeof body.first_name === "string" ? body.first_name : null,
       });
-      const [user, channels] = await Promise.all([
+      const now = new Date().toISOString();
+      const [user, channels, premium] = await Promise.all([
         db.prepare(
           "SELECT status, language FROM users WHERE telegram_id = ?",
         ).bind(telegramId).first(),
@@ -4108,10 +4168,18 @@ async function handleRequest(request, env) {
               FROM subscription_channels ORDER BY id
             `).all()
           : null,
+        db.prepare(`
+            SELECT EXISTS (
+              SELECT 1 FROM premium_memberships
+              WHERE telegram_id=? AND status='active'
+                AND starts_at<=? AND expires_at>?
+            ) AS active
+        `).bind(telegramId, now, now).first(),
       ]);
       return json({
         active: user?.status === "active",
         language: user?.language || null,
+        premium_active: premium?.active === 1,
         ...(channels ? { subscription_channels: channels.results } : {}),
       });
     } catch (error) {
@@ -5780,7 +5848,7 @@ async function handleRequest(request, env) {
     const enabled = body?.penalty_enabled === true;
     const percent = Number(body?.penalty_percent);
     const destination = body?.penalty_destination;
-    if (!Number.isInteger(percent) || percent < 100 || percent > 500 ||
+    if (!isValidPercentage(percent, 100, 500) ||
         !["extend", "owner"].includes(destination)) {
       return json({ error: "Jarima sozlamalari noto'g'ri" }, 400);
     }
@@ -5844,7 +5912,7 @@ async function handleRequest(request, env) {
     const rewardResults = await db.batch([
       db.prepare(`
         UPDATE wallets SET balance = balance - ?, updated_at = ?
-        WHERE telegram_id = ? AND balance >= ?
+        WHERE telegram_id = ?
           AND EXISTS (
             SELECT 1 FROM orders
             WHERE id = ? AND telegram_id = ? AND status IN ('pending', 'processing')
@@ -5935,10 +6003,11 @@ async function handleRequest(request, env) {
       } else if (
         !subscribed && subscriber.penalty_due_at &&
         new Date(subscriber.penalty_due_at).getTime() <= now.getTime() &&
-        !subscriber.penalty_applied && order.penalty_enabled
+        !subscriber.penalty_applied
       ) {
         const reward = Number(subscriber.reward_upcoins || order.per_subscriber_upcoins);
-        const penalty = Math.ceil(reward * order.penalty_percent / 100);
+        const penaltyPercent = order.penalty_enabled ? order.penalty_percent : 100;
+        const penalty = Math.ceil(reward * penaltyPercent / 100);
         const wallet = await db.prepare(
           "SELECT balance FROM wallets WHERE telegram_id = ?",
         ).bind(subscriber.telegram_id).first();
@@ -5946,7 +6015,7 @@ async function handleRequest(request, env) {
         const penaltyResults = await db.batch([
           db.prepare(`
             UPDATE wallets SET balance = balance - ?, updated_at = ?
-            WHERE telegram_id = ? AND balance >= ?
+            WHERE telegram_id = ?
               AND EXISTS (
                 SELECT 1 FROM order_subscribers
                 WHERE order_id = ? AND telegram_id = ? AND penalty_applied = 0
@@ -5956,7 +6025,6 @@ async function handleRequest(request, env) {
             penalty,
             now.toISOString(),
             subscriber.telegram_id,
-            penalty,
             orderId,
             subscriber.telegram_id,
             now.toISOString(),
@@ -6934,14 +7002,8 @@ async function handleRequest(request, env) {
         db.prepare(
           "INSERT INTO wallets (telegram_id, balance) VALUES (?, 0)",
         ).bind(telegramId),
-        db.prepare(
-          `UPDATE users SET id = (
-             SELECT COALESCE(MAX(existing.id), 99999999) + 1
-             FROM users AS existing
-             WHERE existing.telegram_id != users.telegram_id
-           ) WHERE telegram_id = ?`,
-        ).bind(telegramId),
       ]);
+      await ensureInternalUserId(db, telegramId);
       return json({ ok: true }, 201);
     } catch (error) {
       if (String(error.message).includes("UNIQUE")) {
@@ -7431,8 +7493,7 @@ async function handleRequest(request, env) {
     const discountPercent = Number(input?.discount_percent);
     const startsAt = new Date(input?.starts_at);
     const endsAt = new Date(input?.ends_at);
-    if (!title || title.length > 120 || !Number.isSafeInteger(discountPercent) ||
-        discountPercent < 1 || discountPercent > 100 ||
+    if (!title || title.length > 120 || !isValidPercentage(discountPercent, 0.01, 100) ||
         !Number.isFinite(startsAt.getTime()) || !Number.isFinite(endsAt.getTime()) ||
         endsAt <= startsAt) {
       return json({ error: "Chegirma kampaniyasi ma'lumotlari noto'g'ri" }, 400);
@@ -7522,10 +7583,11 @@ async function handleRequest(request, env) {
     };
     if (!name || name.length > 80 ||
         !Number.isSafeInteger(numeric.duration_days) || numeric.duration_days < 1 ||
-        Object.values(numeric).some(value => !Number.isSafeInteger(value) || value < 0) ||
+        Object.entries(numeric).some(([name, value]) => name === "first_order_discount_percent"
+          ? !isValidPercentage(value, 0, 100)
+          : !Number.isSafeInteger(value) || value < 0) ||
         numeric.daily_upcoins_max < numeric.daily_upcoins_min ||
-        (numeric.daily_upcoins_min === 0 && numeric.daily_upcoins_max !== 0) ||
-        numeric.first_order_discount_percent > 100) {
+        (numeric.daily_upcoins_min === 0 && numeric.daily_upcoins_max !== 0)) {
       return json({ error: "Premium tarif ma'lumotlari noto'g'ri" }, 400);
     }
     try {
@@ -7573,11 +7635,12 @@ async function handleRequest(request, env) {
       first_order_discount_percent: Number(input?.first_order_discount_percent),
     };
     if (!name || name.length > 80 ||
-        Object.values(numeric).some(value => !Number.isSafeInteger(value) || value < 0) ||
+        Object.entries(numeric).some(([name, value]) => name === "first_order_discount_percent"
+          ? !isValidPercentage(value, 0, 100)
+          : !Number.isSafeInteger(value) || value < 0) ||
         numeric.duration_days < 1 ||
         numeric.daily_upcoins_max < numeric.daily_upcoins_min ||
-        (numeric.daily_upcoins_min === 0 && numeric.daily_upcoins_max !== 0) ||
-        numeric.first_order_discount_percent > 100) {
+        (numeric.daily_upcoins_min === 0 && numeric.daily_upcoins_max !== 0)) {
       return json({ error: "Premium tarif ma'lumotlari noto'g'ri" }, 400);
     }
     const result = await db.prepare(`
@@ -7970,7 +8033,13 @@ async function handleRequest(request, env) {
         db.prepare("SELECT * FROM spinner_rewards ORDER BY created_at DESC").all(),
         db.prepare("SELECT * FROM spinner_settings WHERE id=1").first(),
       ]);
-      return json({ rewards: rewards.results, settings: settings || {} });
+      return json({
+        rewards: rewards.results.map(reward => ({
+          ...reward,
+          weight: Number(reward.weight) / 100,
+        })),
+        settings: settings || {},
+      });
     } catch (error) {
       console.error("Spinner admin data could not be loaded", error);
       return json({ error: "Spinner sozlamalarini olib bo'lmadi" }, 500);
@@ -8015,10 +8084,14 @@ async function handleRequest(request, env) {
     const rewardType = body?.reward_type;
     const upcoins = Number(body?.upcoins || 0);
     const promoMode = body?.promo_mode || "multi";
-    const weight = Number(body?.weight);
+    let weight;
+    try {
+      weight = normalizeSpinnerWeight(body?.weight);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
     if (!label || label.length > 120 ||
         !["upcoins", "promo", "spin_again"].includes(rewardType) ||
-        !Number.isSafeInteger(weight) || weight < 1 || weight > 100000 ||
         (rewardType === "upcoins" && (!Number.isSafeInteger(upcoins) || upcoins < 1)) ||
         (rewardType === "promo" &&
           (typeof body?.promo_code_id !== "string" ||
@@ -8072,10 +8145,15 @@ async function handleRequest(request, env) {
       return json({ error: "Mukofot JSON bo'lishi kerak" }, 400);
     }
     const label = typeof body?.label === "string" ? body.label.trim() : "";
-    const weight = Number(body?.weight);
+    let weight;
+    try {
+      weight = normalizeSpinnerWeight(body?.weight);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
     const upcoins = Number(body?.upcoins || 0);
     const promoMode = body?.promo_mode || "multi";
-    if (!label || !Number.isSafeInteger(weight) || weight < 1 || weight > 100000) {
+    if (!label) {
       return json({ error: "Spinner mukofot ma'lumotlari noto'g'ri" }, 400);
     }
     const currentReward = await db.prepare(
@@ -8637,7 +8715,7 @@ async function handleRequest(request, env) {
         SELECT DISTINCT orders.id
         FROM orders
         JOIN order_subscribers ON order_subscribers.order_id = orders.id
-        WHERE orders.channel_username = ? AND orders.status IN ('pending', 'processing')
+        WHERE orders.channel_username = ?
           AND order_subscribers.telegram_id = ?
           AND order_subscribers.verified_at IS NOT NULL
       `).bind(channelUsername, telegramId).all();
@@ -8648,28 +8726,16 @@ async function handleRequest(request, env) {
           const result = await db.prepare(`
             UPDATE order_subscribers
             SET left_at = COALESCE(left_at, ?),
-                penalty_due_at = CASE
-                  WHEN EXISTS (
-                    SELECT 1 FROM orders
-                    WHERE id = ? AND penalty_enabled = 1
-                  ) THEN COALESCE(penalty_due_at, ?)
-                  ELSE NULL
-                END,
+                penalty_due_at = COALESCE(penalty_due_at, ?),
                 leave_notice_at = ?
             WHERE order_id = ? AND telegram_id = ?
               AND verified_at IS NOT NULL AND leave_notice_at IS NULL
-              AND EXISTS (
-                SELECT 1 FROM orders
-                WHERE id = ? AND status IN ('pending', 'processing')
-              )
           `).bind(
             now,
-            order.id,
             new Date(Date.now() + 30 * 60 * 1000).toISOString(),
             now,
             order.id,
             telegramId,
-            order.id,
           ).run();
           if (result.meta.changes === 1) notices.push({ order_id: order.id });
         }
@@ -9797,12 +9863,11 @@ export default {
       SELECT os.order_id, os.telegram_id, os.telegram_name, os.reward_upcoins,
              os.left_at, os.rejoined_at, os.penalty_due_at, os.penalty_applied,
              o.channel_username, o.telegram_id AS owner_telegram_id,
-             o.penalty_percent, o.penalty_destination, o.per_subscriber_upcoins
+             o.penalty_enabled, o.penalty_percent, o.penalty_destination,
+             o.per_subscriber_upcoins
       FROM order_subscribers os
       JOIN orders o ON o.id = os.order_id
-      WHERE o.penalty_enabled = 1
-        AND os.telegram_id IS NOT NULL
-        AND o.status IN ('pending', 'processing')
+      WHERE os.telegram_id IS NOT NULL
         AND (
           os.left_at IS NULL
           OR (os.penalty_due_at IS NOT NULL AND os.penalty_applied = 0)
@@ -9852,15 +9917,18 @@ export default {
         continue;
       }
       const reward = Number(subscriber.reward_upcoins || subscriber.per_subscriber_upcoins);
-      const penalty = Math.ceil(reward * subscriber.penalty_percent / 100);
+      const penaltyPercent = subscriber.penalty_enabled
+        ? subscriber.penalty_percent
+        : 100;
+      const penalty = Math.ceil(reward * penaltyPercent / 100);
       const wallet = await db.prepare(
         "SELECT balance FROM wallets WHERE telegram_id = ?",
       ).bind(subscriber.telegram_id).first();
-      if (!wallet || wallet.balance < penalty) continue;
+      if (!wallet) continue;
       const penaltyResults = await db.batch([
         db.prepare(`
           UPDATE wallets SET balance = balance - ?, updated_at = ?
-          WHERE telegram_id = ? AND balance >= ?
+          WHERE telegram_id = ?
             AND EXISTS (
               SELECT 1 FROM order_subscribers
               WHERE order_id = ? AND telegram_id = ? AND penalty_applied = 0
@@ -9870,7 +9938,6 @@ export default {
           penalty,
           now.toISOString(),
           subscriber.telegram_id,
-          penalty,
           subscriber.order_id,
           subscriber.telegram_id,
           now.toISOString(),

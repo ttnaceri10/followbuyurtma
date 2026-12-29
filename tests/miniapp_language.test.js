@@ -30,6 +30,9 @@ function createDb() {
         bind(...values) {
           return {
             async first() {
+              if (/SELECT id, status FROM users/.test(query)) {
+                return { id: 123456789, status: "active" };
+              }
               assert.match(query, /SELECT status FROM users/);
               return { status: "active" };
             },

@@ -130,7 +130,7 @@ def test_bot_profile_keeps_internal_id_separate_from_telegram_id(tmp_path) -> No
     assert profile["nickname"] == "Ali"
 
 
-def test_new_users_receive_sequential_nine_digit_internal_ids(tmp_path) -> None:
+def test_new_users_receive_unique_random_nine_digit_internal_ids(tmp_path) -> None:
     database = Database(f"sqlite:///{tmp_path / 'nine-digit-ids.db'}")
     database.migrate()
     repository = Repository(database)
@@ -138,8 +138,11 @@ def test_new_users_receive_sequential_nine_digit_internal_ids(tmp_path) -> None:
     repository.ensure_user(42, "ali", "Ali")
     repository.ensure_user(84, "vali", "Vali")
 
-    assert repository.get_user_profile(42)["id"] == 100_000_000
-    assert repository.get_user_profile(84)["id"] == 100_000_001
+    first_id = repository.get_user_profile(42)["id"]
+    second_id = repository.get_user_profile(84)["id"]
+    assert 100_000_000 <= first_id <= 999_999_999
+    assert 100_000_000 <= second_id <= 999_999_999
+    assert first_id != second_id
 
 
 def test_internal_user_id_rejects_values_outside_nine_digits(tmp_path) -> None:
@@ -170,8 +173,26 @@ def test_database_migration_reassigns_legacy_internal_ids(tmp_path) -> None:
     database.migrate()
     repository = Repository(database)
 
-    assert repository.get_user_profile(42)["id"] == 100_000_000
-    assert repository.get_user_profile(84)["id"] == 100_000_001
+    ids = {
+        repository.get_user_profile(42)["id"],
+        repository.get_user_profile(84)["id"],
+    }
+    assert len(ids) == 2
+    assert all(100_000_000 <= user_id <= 999_999_999 for user_id in ids)
+
+
+def test_wallet_balance_can_become_negative_after_membership_penalty(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'negative-balance.db'}")
+    database.migrate()
+    repository = Repository(database)
+    repository.ensure_user(42, "ali", "Ali")
+
+    with database.connect() as connection:
+        connection.execute(
+            "UPDATE wallets SET balance = -3 WHERE telegram_id = 42"
+        )
+
+    assert repository.get_user_profile(42)["balance"] == -3
 
 
 def test_payment_duplicate_is_credited_once(tmp_path) -> None:

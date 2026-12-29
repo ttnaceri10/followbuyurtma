@@ -20,6 +20,7 @@ def test_main_menu_keeps_referral_and_has_no_mini_app_button(language: str) -> N
     assert keyboard[0][0].text == MENU_LABELS["earn_upcoins"][language]
     assert MENU_LABELS["buy_coin"][language] in labels
     assert MENU_LABELS["buy_coin"]["uz"] == "💎 UPcoin sotib olish"
+    assert MENU_LABELS["earn_upcoins"]["uz"] == "💸 UPcoin ishlash"
     assert all("Mini App" not in label for label in labels)
 
 

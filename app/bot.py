@@ -261,9 +261,9 @@ MENU_LABELS = {
         "eng": "📨 Invite a friend",
     },
     "earn_upcoins": {
-        "uz": "UPcoin ishlash",
-        "rus": "Заработать UPcoin",
-        "eng": "Earn UPcoin",
+        "uz": "💸 UPcoin ishlash",
+        "rus": "💸 Заработать UPcoin",
+        "eng": "💸 Earn UPcoin",
     },
     "change_language": {
         "uz": "🌐 Tilni o'zgartirish",
@@ -331,6 +331,7 @@ def build_bot(settings: Settings, repository: Repository):
     user_languages: dict[int, str] = {}
     subscription_cache: tuple[float, list[str], list[str]] | None = None
     activity_cache: dict[int, tuple[float, dict]] = {}
+    premium_access_cache: dict[int, tuple[float, bool]] = {}
     membership_cache: dict[str, tuple[float, list[str]]] = {}
 
     def remember_language(user_id: int, language: str) -> None:
@@ -448,6 +449,12 @@ def build_bot(settings: Settings, repository: Repository):
                 lang = language if language in TEXTS else "uz"
                 await event.answer(localized(lang, "banned"))
                 return None
+            premium_access_cache[user.id] = (
+                time.monotonic() + BOT_STATUS_CACHE_SECONDS,
+                activity.get("premium_active") is True,
+            )
+            if len(premium_access_cache) > BOT_STATUS_CACHE_LIMIT:
+                premium_access_cache.pop(next(iter(premium_access_cache)))
         return await handler(event, data)
 
     router.message.outer_middleware(activity_middleware)
@@ -461,6 +468,15 @@ def build_bot(settings: Settings, repository: Repository):
         channels = await _repository_call(read_channels) if callable(read_channels) else []
         required, optional = cache_subscription_channels(channels)
         return required.copy(), optional.copy()
+
+    async def user_subscription_channels(
+        user_id: int,
+    ) -> tuple[list[str], list[str]]:
+        required, optional = await subscription_channels()
+        premium_status = premium_access_cache.get(user_id)
+        if premium_status and premium_status[0] > time.monotonic() and premium_status[1]:
+            return [], optional
+        return required, optional
 
     def language_keyboard() -> ReplyKeyboardMarkup:
         return ReplyKeyboardMarkup(
@@ -533,7 +549,7 @@ def build_bot(settings: Settings, repository: Repository):
 
     async def has_access(message: Message, user_id: int, lang: str) -> bool:
         try:
-            required, _ = await subscription_channels()
+            required, _ = await user_subscription_channels(user_id)
         except (ValueError, httpx.HTTPError):
             logger.exception("Could not retrieve global subscription channels")
             await message.answer(localized(lang, "check_failed"))
@@ -660,7 +676,7 @@ def build_bot(settings: Settings, repository: Repository):
         if not user:
             return
         try:
-            required, optional = await subscription_channels()
+            required, optional = await user_subscription_channels(user.id)
         except (ValueError, httpx.HTTPError):
             logger.exception("Could not retrieve start subscription channels")
             await message.answer(localized(lang, "check_failed"))
@@ -882,7 +898,7 @@ def build_bot(settings: Settings, repository: Repository):
             return
         lang = await user_language(user.id)
         try:
-            required, _ = await subscription_channels()
+            required, _ = await user_subscription_channels(user.id)
             subscribed, _ = await membership_status(user.id, required)
         except (TelegramAPIError, ValueError, httpx.HTTPError):
             logger.exception("Telegram channel membership check failed for user %s", user.id)
@@ -901,7 +917,7 @@ def build_bot(settings: Settings, repository: Repository):
         user = callback.from_user
         lang = await user_language(user.id)
         try:
-            required, _ = await subscription_channels()
+            required, _ = await user_subscription_channels(user.id)
             subscribed, _ = await membership_status(user.id, required)
         except (ValueError, httpx.HTTPError, TelegramAPIError):
             logger.exception("Could not verify required channel membership for user %s", user.id)

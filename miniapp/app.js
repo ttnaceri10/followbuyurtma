@@ -42,7 +42,7 @@ const tabTitles = {
   "api-keys": "UPcoin API kalitlari",
   settings: "Sozlamalar",
   spinner: "Spinner",
-  topup: "UPcoin narxlari",
+  topup: "UPcoin sotib olish",
   admin: "Admin Panel",
 };
 const languageNames = { uz: "O‘zbekcha", rus: "Русский", eng: "English" };
@@ -450,7 +450,7 @@ function renderOrderList(orders, emptyMessage, filter = "") {
                 <span>Chiqib ketish jarimasini yoqish</span>
               </label>
               <label class="field"><span>Jarima (%)</span>
-                <input name="penalty_percent" type="number" min="100" max="120" value="120" step="1" required disabled>
+                <input name="penalty_percent" type="number" min="100" max="120" value="120" step="0.01" required disabled>
               </label>
               <label class="field"><span>Qaytarilgan UPcoin</span>
                 <select name="penalty_destination" disabled>
@@ -1004,7 +1004,7 @@ function renderTopup() {
   };
   return `
     <section class="hero">
-      <h2>UPcoin xarid qilish</h2>
+      <h2>UPcoin sotib olish</h2>
       <p>UPcoin yoki to‘lov miqdorini kiriting. Narxlar admin belgilagan tarif asosida hisoblanadi.</p>
     </section>
     <section class="topup-prices">
@@ -1557,7 +1557,7 @@ function renderAdminSpinners() {
             <span>${escapeHtml(reward.reward_type)} · ${Number(reward.weight)} og‘irlik · ${reward.active === 1 ? "Faol" : "Nofaol"}</span>
             <form class="spinner-reward-edit form-card" data-reward-id="${escapeHtml(reward.id)}">
               <label class="field"><span>Nom</span><input name="label" maxlength="120" value="${escapeHtml(reward.label)}" required></label>
-              <label class="field"><span>Tushish og‘irligi</span><input name="weight" type="number" min="1" max="100000" value="${Number(reward.weight)}" required></label>
+              <label class="field"><span>Tushish og‘irligi</span><input name="weight" type="number" min="0.01" max="100000" step="0.01" value="${Number(reward.weight)}" required></label>
               ${reward.reward_type === "upcoins" ? `<label class="field"><span>UPcoin</span><input name="upcoins" type="number" min="1" value="${Number(reward.upcoins)}" required></label>` : ""}
               ${reward.reward_type === "promo" ? `
                 <label class="field"><span>Promokod kimga beriladi</span>
@@ -1586,16 +1586,17 @@ function renderAdminSpinners() {
                 <option value="spin_again">Yana bir aylanish</option>
               </select>
             </label>
-            <label class="field"><span>UPcoin miqdori</span><input name="upcoins" type="number" min="1" value="10"></label>
-            <label class="field"><span>Promokod ID</span><input name="promo_code_id" maxlength="36" placeholder="Promokod ichki ID si"></label>
-            <label class="field"><span>Promokod kimga beriladi</span>
+            <label class="field spinner-upcoins-field"><span>UPcoin miqdori</span><input name="upcoins" type="number" min="1" step="1" value="10"></label>
+            <label class="field spinner-promo-field"><span>Promokod ID</span><input name="promo_code_id" maxlength="36" placeholder="Promokod ichki ID si"></label>
+            <label class="field spinner-promo-field">
+              <span>Promokod kimga beriladi</span>
               <select name="promo_mode">
                 <option value="multi">Bir nechta foydalanuvchiga</option>
                 <option value="single">Faqat bitta foydalanuvchiga</option>
               </select>
             </label>
-            <p class="form-hint">“Faqat bitta” tanlansa kod g‘olibga darhol biriktiriladi va boshqa foydalanuvchiga ko‘rsatilmaydi.</p>
-            <label class="field"><span>Tushish og‘irligi / % nisbati</span><input name="weight" type="number" min="1" max="100000" value="10" required></label>
+            <p class="form-hint spinner-promo-field">“Faqat bitta” tanlansa kod g‘olibga darhol biriktiriladi va boshqa foydalanuvchiga ko‘rsatilmaydi.</p>
+            <label class="field"><span>Tushish og‘irligi / % nisbati</span><input name="weight" type="number" min="0.01" max="100000" step="0.01" value="10" required></label>
             <button class="primary-button" type="submit">Qo‘shish</button>
             <div class="form-message" aria-live="polite"></div>
           </form>
@@ -1920,7 +1921,7 @@ function renderAdminRewards() {
         <summary>＋ Chegirma boshlash</summary>
         <form class="discount-campaign-form form-card">
           <label class="field"><span>Nomi</span><input name="title" maxlength="120" required></label>
-          <label class="field"><span>Chegirma foizi</span><input name="discount_percent" type="number" min="1" max="100" step="1" required></label>
+          <label class="field"><span>Chegirma foizi</span><input name="discount_percent" type="number" min="0.01" max="100" step="0.01" required></label>
           <label class="field"><span>Boshlanish vaqti</span><input name="starts_at" type="datetime-local" required></label>
           <label class="field"><span>Tugash vaqti</span><input name="ends_at" type="datetime-local" required></label>
           <button class="primary-button" type="submit">Chegirmani boshlash</button>
@@ -1937,7 +1938,8 @@ function renderPremiumPlanForm(plan = null) {
   const field = (name, label, min = 0, max = null) => `
     <label class="field"><span>${label}</span>
       <input name="${name}" type="number" min="${min}" ${max == null ? "" : `max="${max}"`}
-        step="1" value="${Number(plan?.[name] || 0)}" required>
+        step="${name === "first_order_discount_percent" ? "0.01" : "1"}"
+        value="${Number(plan?.[name] || 0)}" required>
     </label>
   `;
   return `
@@ -3172,6 +3174,22 @@ async function loadTopupOptions() {
 }
 
 function bindSpinnerForms() {
+  const createRewardForm = page.querySelector(".spinner-reward-form");
+  if (createRewardForm) {
+    const rewardType = createRewardForm.elements.reward_type;
+    const upcoinsField = createRewardForm.querySelector(".spinner-upcoins-field");
+    const promoFields = createRewardForm.querySelectorAll(".spinner-promo-field");
+    const syncRewardFields = () => {
+      const isUpcoins = rewardType.value === "upcoins";
+      const isPromo = rewardType.value === "promo";
+      upcoinsField.hidden = !isUpcoins;
+      createRewardForm.elements.upcoins.required = isUpcoins;
+      promoFields.forEach(field => { field.hidden = !isPromo; });
+      createRewardForm.elements.promo_code_id.required = isPromo;
+    };
+    rewardType.addEventListener("change", syncRewardFields);
+    syncRewardFields();
+  }
   page.querySelectorAll(".spinner-reward-edit").forEach(form => {
     form.addEventListener("submit", async event => {
       event.preventDefault();
@@ -5829,6 +5847,7 @@ async function start() {
     render();
     return;
   }
+  if (spinnerTicket) activeTab = "spinner";
   try {
     await loadData();
     if (globalSubscriptions.some(channel => channel.subscription_type === "required")) {
