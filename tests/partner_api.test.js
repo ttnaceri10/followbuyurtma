@@ -225,7 +225,10 @@ test("Mini App Stars order invoices use the selected order and discount", async 
     const method = String(url).split("/").pop();
     const body = JSON.parse(options.body);
     if (method === "getChat") {
-      return new Response(JSON.stringify({ ok: true, result: { title: "Channel" } }));
+      return new Response(JSON.stringify({
+        ok: true,
+        result: { title: "Channel", type: "channel" },
+      }));
     }
     if (method === "getMe") {
       return new Response(JSON.stringify({ ok: true, result: { id: 999 } }));

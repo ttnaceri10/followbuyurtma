@@ -58,6 +58,9 @@ class D1Client:
     def get_referral_stats(self, telegram_id: int) -> dict:
         return self._request("GET", f"/api/users/{telegram_id}/referrals")
 
+    def get_user_profile(self, telegram_id: int) -> dict:
+        return self._request("GET", f"/api/users/{telegram_id}/profile")["profile"]
+
     def record_activity(
         self,
         telegram_id: int,

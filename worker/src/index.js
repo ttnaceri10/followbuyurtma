@@ -744,6 +744,84 @@ async function checkWebsiteRegistration(url, telegramId, env, campaignId = null)
   return body?.registered === true;
 }
 
+function normalizeMarketplaceTarget(targetType, targetValue, verificationApiUrl) {
+  const allowedTypes = new Set([
+    "telegram_channel",
+    "telegram_group",
+    "telegram_bot",
+    "website",
+  ]);
+  if (!allowedTypes.has(targetType)) {
+    throw authError("Buyurtma manzili turini tanlang", 400);
+  }
+  if (targetType === "telegram_channel" || targetType === "telegram_group") {
+    const channelUsername = normalizeChannelUsername(targetValue);
+    return {
+      targetType,
+      channelUsername,
+      targetUrl: `https://t.me/${channelUsername.slice(1)}`,
+      verificationApiUrl: null,
+    };
+  }
+  if (targetType === "telegram_bot") {
+    const channelUsername = normalizeChannelUsername(targetValue);
+    if (!/bot$/i.test(channelUsername)) {
+      throw authError("Bot havolasi uchun Telegram bot username’i kiriting", 400);
+    }
+    return {
+      targetType,
+      channelUsername: null,
+      targetUrl: `https://t.me/${channelUsername.slice(1)}`,
+      verificationApiUrl: normalizeOrderVerificationUrl(verificationApiUrl),
+    };
+  }
+  return {
+    targetType,
+    channelUsername: null,
+    targetUrl: normalizeWebsiteRegistrationApiUrl(targetValue),
+    verificationApiUrl: normalizeOrderVerificationUrl(verificationApiUrl),
+  };
+}
+
+function normalizeOrderVerificationUrl(value) {
+  let url;
+  try {
+    url = new URL(normalizeWebsiteRegistrationApiUrl(value));
+  } catch (error) {
+    throw authError("Tekshiruv backend’i ochiq HTTPS manzil bo‘lishi kerak", 400);
+  }
+  if (url.search) {
+    throw authError(
+      "Backend URL’da maxfiy kalit bo‘lmasin; Telegram ID so‘rovga avtomatik qo‘shiladi",
+      400,
+    );
+  }
+  return url.toString();
+}
+
+async function checkOrderTargetRegistration(url, telegramId, targetType) {
+  const endpoint = new URL(url);
+  endpoint.searchParams.set("telegram_id", String(telegramId));
+  const response = await fetch(endpoint, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok || response.status >= 300) {
+    throw new Error(`Target backend returned ${response.status}`);
+  }
+  let body;
+  try {
+    body = JSON.parse(await readLimitedBodyText(response.body, 4096));
+  } catch (error) {
+    throw new Error("Target backend did not return valid JSON");
+  }
+  return targetType === "telegram_bot"
+    ? body?.started === true
+    : body?.registered === true;
+}
+
 function normalizeRegistrationTargetUrl(value, integration) {
   let url;
   try {
@@ -909,7 +987,7 @@ async function handleWebLoginCodeRequest(request, env, db) {
     return json({ error: "Telegram ID raqamini to‘g‘ri kiriting" }, 400);
   }
   const user = await db.prepare(
-    "SELECT status FROM users WHERE telegram_id = ?",
+    "SELECT id, status FROM users WHERE telegram_id = ?",
   ).bind(telegramId).first();
   if (!user) {
     return json({ error: "Profil topilmadi. Avval botga /start yuboring." }, 404);
@@ -971,7 +1049,15 @@ async function handleWebLoginCodeRequest(request, env, db) {
   try {
     await telegramApi(env, "sendMessage", {
       chat_id: telegramId,
-      text: `Follow Buyurtma saytiga kirish kodi: ${code}\nKod 10 daqiqa amal qiladi. Uni hech kimga bermang.`,
+      text: `Follow Buyurtma ID: ${user.id}`,
+    });
+    await telegramApi(env, "sendMessage", {
+      chat_id: telegramId,
+      text: `Telegram ID: ${telegramId}`,
+    });
+    await telegramApi(env, "sendMessage", {
+      chat_id: telegramId,
+      text: `Tasdiqlash kodi: ${code}\nKod 10 daqiqa amal qiladi. Uni hech kimga bermang.`,
     });
   } catch (error) {
     await db.prepare(`
@@ -2141,7 +2227,7 @@ function normalizeChannelUsername(value) {
   return `@${match[1]}`;
 }
 
-async function inspectAdvertiserChannel(env, channelUsername) {
+async function inspectAdvertiserChannel(env, channelUsername, targetType = "telegram_channel") {
   try {
     const [chat, bot] = await Promise.all([
       telegramApi(env, "getChat", { chat_id: channelUsername }),
@@ -2156,6 +2242,12 @@ async function inspectAdvertiserChannel(env, channelUsername) {
         "Obunani tekshirish uchun botni reklama qilinadigan kanalga administrator qiling",
         400,
       );
+    }
+    if (targetType === "telegram_channel" && chat.type !== "channel") {
+      throw authError("Tanlangan maqsad ochiq Telegram kanal bo‘lishi kerak", 400);
+    }
+    if (targetType === "telegram_group" && !["group", "supergroup"].includes(chat.type)) {
+      throw authError("Tanlangan maqsad ochiq Telegram guruh bo‘lishi kerak", 400);
     }
     return {
       title: chat.title || channelUsername,
@@ -2173,20 +2265,28 @@ async function inspectAdvertiserChannel(env, channelUsername) {
 
 export async function publishOrderMessage(env, order) {
   const channel = env.ORDER_CHANNEL_USERNAME || "@FollowBuyurtmalar";
+  const targetUrl = order.target_url ||
+    `https://t.me/${order.channel_username.slice(1)}`;
+  const displayTarget = order.channel_username || targetUrl;
+  const actionText = order.target_type === "telegram_bot"
+    ? "Botga /start yuboring, so‘ng tekshirish tugmasini bosing."
+    : order.target_type === "website"
+      ? "Saytda ro‘yxatdan o‘ting, so‘ng tekshirish tugmasini bosing."
+      : "Kanal/guruhga obuna bo‘ling, so‘ng tekshirish tugmasini bosing.";
   const text = [
     `📣 ${order.channel_title}`,
-    order.channel_username,
+    displayTarget,
     "",
     `👥 Jami buyurtma: ${order.total_subscribers} ta obuna`,
     `💰 Har bir obuna uchun: ${order.per_subscriber_upcoins} UPcoin`,
     "",
-    "Kanalga obuna bo'ling, so'ng tekshirish tugmasini bosing.",
+    actionText,
   ].join("\n");
   const replyMarkup = {
     inline_keyboard: [[
       {
-        text: "🔔 Obuna bo'lish",
-        url: `https://t.me/${order.channel_username.slice(1)}`,
+        text: "🔗 Ochish",
+        url: targetUrl,
       },
       {
         text: "✅ Tekshirish",
@@ -2234,10 +2334,13 @@ async function verifyOrderSubscription(db, env, orderId, user) {
   }
   const order = await db.prepare(`
     SELECT id, public_id, telegram_id, total_subscribers, completed_subscribers,
-           per_subscriber_upcoins, status, channel_username, channel_message_id
+           per_subscriber_upcoins, status, channel_username, target_type,
+           target_url, verification_api_url, channel_message_id
     FROM orders WHERE id = ?
   `).bind(orderId).first();
-  if (!order || !order.channel_username) throw authError("Buyurtma topilmadi", 404);
+  if (!order || (!order.channel_username && !order.target_url)) {
+    throw authError("Buyurtma topilmadi", 404);
+  }
   if (!["pending", "processing"].includes(order.status) ||
       order.completed_subscribers >= order.total_subscribers) {
     throw authError("Bu buyurtma yakunlangan yoki bekor qilingan", 409);
@@ -2266,14 +2369,32 @@ async function verifyOrderSubscription(db, env, orderId, user) {
         403,
       );
     }
-    if (!await isTelegramMember(order.channel_username, user.id, env.BOT_TOKEN)) {
-      throw authError("Avval kanalga obuna bo'ling, keyin tekshiring", 409);
+    if (order.target_type === "telegram_channel" ||
+        order.target_type === "telegram_group" ||
+        !order.target_type) {
+      if (!await isTelegramMember(order.channel_username, user.id, env.BOT_TOKEN)) {
+        throw authError("Avval kanal/guruhga obuna bo‘ling, keyin tekshiring", 409);
+      }
+    } else {
+      const verified = await checkOrderTargetRegistration(
+        order.verification_api_url,
+        user.id,
+        order.target_type,
+      );
+      if (!verified) {
+        throw authError(
+          order.target_type === "telegram_bot"
+            ? "Avval botga /start yuboring, keyin tekshiring"
+            : "Avval saytga ro‘yxatdan o‘ting, keyin tekshiring",
+          409,
+        );
+      }
     }
   } catch (error) {
     if (error.status) throw error;
     console.error("Order channel membership check failed", {
       orderId: order.id,
-      channel: order.channel_username,
+      target: order.target_url || order.channel_username,
       telegramErrorCode: error.telegramErrorCode || null,
       telegramDescription: error.message,
     });
@@ -2575,9 +2696,13 @@ async function ensureUser(db, user) {
       )
     `).bind(user.id, user.id),
     db.prepare(`
-      UPDATE users SET id = COALESCE(id, rowid),
+      UPDATE users SET id = (
+          SELECT COALESCE(MAX(existing.id), 0) + 1
+          FROM users AS existing
+          WHERE existing.telegram_id != users.telegram_id
+        ),
         last_seen_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-      WHERE telegram_id = ? AND status = 'active'
+      WHERE telegram_id = ? AND status = 'active' AND id IS NULL
     `).bind(user.id),
   ];
   const requestedCode = typeof user.referral_code === "string"
@@ -2699,7 +2824,11 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
   ) {
     throw authError("Obunachilar soni va UPcoin musbat butun son bo'lishi kerak", 400);
   }
-  const channelUsername = normalizeChannelUsername(body.channel_username);
+  const target = normalizeMarketplaceTarget(
+    body.target_type || "telegram_channel",
+    body.target_url || body.channel_username,
+    body.verification_api_url,
+  );
   const discountNow = new Date().toISOString();
   const [rewardSettings, currentDiscount] = await Promise.all([
     getRewardSettings(db),
@@ -2750,7 +2879,11 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
     if (!wallet || wallet.balance < chargedUpcoins) throw authError("UPcoin yetarli emas", 409);
   }
 
-  const channel = await inspectAdvertiserChannel(env, channelUsername);
+  const channel = target.channelUsername
+    ? await inspectAdvertiserChannel(env, target.channelUsername, target.targetType)
+    : { title: target.targetType === "telegram_bot"
+      ? target.targetUrl.split("/").pop()
+      : new URL(target.targetUrl).hostname, photoFileId: null };
   const publicId = publicOrderId();
   const now = new Date().toISOString();
   const referral = await db.prepare(`
@@ -2775,7 +2908,9 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
     : rewardSettings.referral_referrer_upcoins;
   const order = {
     public_id: publicId,
-    channel_username: channelUsername,
+    target_type: target.targetType,
+    target_url: target.targetUrl,
+    channel_username: target.channelUsername,
     channel_title: channel.title,
     total_subscribers: subscribers,
     per_subscriber_upcoins: perCoin,
@@ -2805,8 +2940,8 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
           (public_id, telegram_id, total_subscribers, per_subscriber_upcoins,
            total_upcoins, status, channel_username, channel_title,
            channel_photo_file_id, channel_message_id, discount_upcoins,
-           charged_upcoins)
-        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?
+           charged_upcoins, target_type, target_url, verification_api_url)
+        SELECT ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?
         WHERE ${starsPayment
           ? `EXISTS (
               SELECT 1 FROM stars_order_payments
@@ -2821,12 +2956,15 @@ async function createMarketplaceOrder(db, env, request, user, body, starsPayment
         subscribers,
         perCoin,
         total,
-        channelUsername,
+        target.channelUsername,
         channel.title,
         channel.photoFileId,
         messageId,
         discountUpcoins,
         chargedUpcoins,
+        target.targetType,
+        target.targetUrl,
+        target.verificationApiUrl,
       ],
       ...(starsPayment
         ? [starsPayment.payload, user.id, starsPayment.charge_id, starsPayment.stars]
@@ -3042,7 +3180,11 @@ async function touchUser(db, telegramId) {
 async function readReferralStats(db, telegramId) {
   const [user, referrals, rewardsReceived] = await Promise.all([
     db.prepare(
-      "SELECT referral_code FROM users WHERE telegram_id = ?",
+      `SELECT referral_code,
+        EXISTS (
+          SELECT 1 FROM referrals WHERE referred_telegram_id = users.telegram_id
+        ) AS has_referrer
+       FROM users WHERE telegram_id = ?`,
     ).bind(telegramId).first(),
     db.prepare(`
       SELECT COUNT(*) AS invited_count,
@@ -3057,6 +3199,7 @@ async function readReferralStats(db, telegramId) {
   ]);
   return {
     referral_code: user?.referral_code || null,
+    has_referrer: Boolean(user?.has_referrer),
     invited_count: referrals?.invited_count || 0,
     rewarded_count: referrals?.rewarded_count || 0,
     earned_upcoins: referrals?.earned_upcoins || 0,
@@ -3971,6 +4114,28 @@ async function handleRequest(request, env) {
         language: user?.language || null,
         ...(channels ? { subscription_channels: channels.results } : {}),
       });
+    } catch (error) {
+      return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 500);
+    }
+  }
+
+  const botProfileMatch = path.match(/^\/api\/users\/(\d+)\/profile$/);
+  if (botProfileMatch && request.method === "GET") {
+    try {
+      requireApiSecret(request, env);
+      const telegramId = Number(botProfileMatch[1]);
+      if (!Number.isSafeInteger(telegramId) || telegramId < 1) {
+        return json({ error: "Telegram ID noto'g'ri" }, 400);
+      }
+      const profile = await db.prepare(`
+        SELECT users.id, users.telegram_id, users.nickname, users.first_name,
+               COALESCE(wallets.balance, 0) AS balance
+        FROM users
+        LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
+        WHERE users.telegram_id = ? AND users.status = 'active'
+      `).bind(telegramId).first();
+      if (!profile) return json({ error: "Foydalanuvchi topilmadi" }, 404);
+      return json({ profile });
     } catch (error) {
       return json({ error: error.message }, error.message === "Unauthorized" ? 401 : 500);
     }
@@ -5022,7 +5187,8 @@ async function handleRequest(request, env) {
         return json({ error: "Foydalanuvchi bloklangan" }, 403);
       }
       const profile = await db.prepare(`
-        SELECT users.id, users.telegram_id, users.username, users.first_name, users.language,
+        SELECT users.id, users.telegram_id, users.username, users.first_name,
+               users.nickname, users.language,
                users.sound_enabled,
                users.status, users.registered_at, users.last_seen_at,
                COALESCE(wallets.balance, 0) AS balance
@@ -5206,6 +5372,48 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/leaderboards" && request.method === "GET") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    try {
+      const [orders, referrals] = await Promise.all([
+        db.prepare(`
+          SELECT COALESCE(users.nickname, users.first_name, users.username, 'Foydalanuvchi')
+                   AS nickname,
+                 COUNT(orders.id) AS score
+          FROM users
+          JOIN orders ON orders.telegram_id = users.telegram_id
+          WHERE users.status = 'active' AND orders.status != 'cancelled'
+          GROUP BY users.telegram_id
+          ORDER BY score DESC, users.id ASC
+          LIMIT 10
+        `).all(),
+        db.prepare(`
+          SELECT COALESCE(users.nickname, users.first_name, users.username, 'Foydalanuvchi')
+                   AS nickname,
+                 COUNT(referrals.id) AS score
+          FROM users
+          JOIN referrals ON referrals.referrer_telegram_id = users.telegram_id
+          WHERE users.status = 'active'
+          GROUP BY users.telegram_id
+          ORDER BY score DESC, users.id ASC
+          LIMIT 10
+        `).all(),
+      ]);
+      return json({
+        order_users: orders.results,
+        invited_users: referrals.results,
+      });
+    } catch (error) {
+      console.error("Leaderboard query failed", error);
+      return json({ error: "Reyting ma’lumotlarini olib bo‘lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/me/subscriptions" && request.method === "GET") {
     let user;
     try {
@@ -5270,7 +5478,7 @@ async function handleRequest(request, env) {
       const result = await db.prepare(`
         SELECT id, public_id, total_subscribers, completed_subscribers,
                per_subscriber_upcoins, total_upcoins, status, channel_username,
-               channel_title, created_at, completed_at
+               channel_title, target_type, target_url, created_at, completed_at
         FROM orders WHERE telegram_id = ? ORDER BY id DESC
       `).bind(user.id).all();
       const orders = result.results.map(order => {
@@ -5278,6 +5486,7 @@ async function handleRequest(request, env) {
         const completed = order.completed_subscribers;
         return {
           ...order,
+          channel_username: order.channel_username || order.target_url,
           percentage: total ? Math.round(completed * 100 / total * 100) / 100 : 0,
           remaining_subscribers: Math.max(total - completed, 0),
         };
@@ -5307,12 +5516,12 @@ async function handleRequest(request, env) {
         db.prepare(`
         SELECT id, public_id, total_subscribers, completed_subscribers,
                per_subscriber_upcoins, status, channel_username, channel_title,
-               channel_photo_file_id,
+               channel_photo_file_id, target_type, target_url,
                created_at
         FROM orders
         WHERE telegram_id != ?
           AND status IN ('pending', 'processing')
-          AND channel_username IS NOT NULL
+          AND (channel_username IS NOT NULL OR target_type IN ('telegram_bot', 'website'))
           AND channel_message_id IS NOT NULL
           AND completed_subscribers < total_subscribers
           AND NOT EXISTS (
@@ -5326,7 +5535,8 @@ async function handleRequest(request, env) {
         `).bind(user.id, user.id).all(),
         db.prepare(`
           SELECT orders.id, orders.public_id, orders.channel_username,
-                 orders.channel_title, orders.status,
+                 orders.channel_title, orders.status, orders.target_type,
+                 orders.target_url,
                  order_subscribers.reward_upcoins, order_subscribers.verified_at,
                  order_subscribers.left_at, order_subscribers.rejoined_at,
                  CASE
@@ -5345,6 +5555,7 @@ async function handleRequest(request, env) {
       return json({
         orders: result.results.map(order => ({
           ...order,
+          channel_username: order.channel_username || order.target_url,
           remaining_subscribers: order.total_subscribers - order.completed_subscribers,
           percentage: Math.round(
             order.completed_subscribers * 100 / order.total_subscribers * 100,
@@ -5352,12 +5563,15 @@ async function handleRequest(request, env) {
           channel_photo_url: order.channel_photo_file_id
             ? `/api/orders/${order.id}/photo`
             : "/order-placeholder.svg",
-          channel_url: `https://t.me/${order.channel_username.slice(1)}`,
+          channel_url: order.target_url ||
+            `https://t.me/${order.channel_username.slice(1)}`,
         })),
         subscribed_orders: subscriptions.results.map(order => ({
           ...order,
+          channel_username: order.channel_username || order.target_url,
           currently_subscribed: Boolean(order.currently_subscribed),
-          channel_url: `https://t.me/${order.channel_username.slice(1)}`,
+          channel_url: order.target_url ||
+            `https://t.me/${order.channel_username.slice(1)}`,
         })),
       });
     } catch (error) {
@@ -5447,8 +5661,14 @@ async function handleRequest(request, env) {
       return json({ error: "Majburiy obunani tekshirib bo'lmadi" }, 502);
     }
     try {
-      const channelUsername = normalizeChannelUsername(body.channel_username);
-      await inspectAdvertiserChannel(env, channelUsername);
+      const target = normalizeMarketplaceTarget(
+        body.target_type || "telegram_channel",
+        body.target_url || body.channel_username,
+        body.verification_api_url,
+      );
+      if (target.channelUsername) {
+        await inspectAdvertiserChannel(env, target.channelUsername, target.targetType);
+      }
       const discount = await getOrderDiscountSelection(db, user.id, new Date().toISOString());
       const discountPercent = Number(discount.value || 0);
       const discountUpcoins = discountAmount(total, discountPercent);
@@ -5463,12 +5683,13 @@ async function handleRequest(request, env) {
         INSERT INTO stars_order_payments
           (invoice_payload, telegram_id, channel_username, subscribers,
            per_subscriber_upcoins, total_upcoins, stars, discount_upcoins,
-           discount_percent, discount_source, discount_reference_id)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           discount_percent, discount_source, discount_reference_id,
+           target_type, target_url, verification_api_url)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).bind(
         payload,
         user.id,
-        channelUsername,
+        target.channelUsername,
         subscribers,
         perCoin,
         total,
@@ -5477,6 +5698,9 @@ async function handleRequest(request, env) {
         discountPercent,
         discount.source,
         discount.id,
+        target.targetType,
+        target.targetUrl,
+        target.verificationApiUrl,
       ).run();
       if (saved.meta.changes !== 1) {
         throw new Error("Stars order payment was not saved");
@@ -9025,6 +9249,9 @@ async function handleRequest(request, env) {
             subscribers: payment.subscribers,
             per_subscriber_upcoins: payment.per_subscriber_upcoins,
             channel_username: payment.channel_username,
+            target_type: payment.target_type,
+            target_url: payment.target_url,
+            verification_api_url: payment.verification_api_url,
           },
           {
             payload: payment.invoice_payload,

@@ -18,6 +18,9 @@ function createDatabase() {
         },
         async first() {
           if (/FROM web_login_challenges WHERE id = \?/.test(query)) return challenge;
+          if (/SELECT id, status FROM users WHERE telegram_id = \?/.test(query)) {
+            return { id: 7, status: "active" };
+          }
           if (/SELECT telegram_id AS id, first_name, username, status/.test(query)) {
             return { id: 12580, first_name: "Test", username: "test_user", status: "active" };
           }
@@ -77,10 +80,13 @@ test("Telegram ID login sends a one-time code and returns an API-valid session",
   const DB = createDatabase();
   const originalFetch = globalThis.fetch;
   let sentCode = "";
+  const sentMessages = [];
   globalThis.fetch = async (url, options) => {
     assert.match(String(url), /api\.telegram\.org\/bot.*\/sendMessage$/);
     const body = JSON.parse(options.body);
-    sentCode = body.text.match(/kodi: (\d{5})/)[1];
+    sentMessages.push(body.text);
+    const codeMatch = body.text.match(/Tasdiqlash kodi: (\d{5})/);
+    if (codeMatch) sentCode = codeMatch[1];
     return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), {
       headers: { "Content-Type": "application/json" },
     });
@@ -98,6 +104,11 @@ test("Telegram ID login sends a one-time code and returns an API-valid session",
     assert.equal(requestCode.status, 200);
     assert.equal(challenge.expires_in, 600);
     assert.equal(sentCode.length, 5);
+    assert.deepEqual(sentMessages, [
+      "Follow Buyurtma ID: 7",
+      "Telegram ID: 12580",
+      `Tasdiqlash kodi: ${sentCode}\nKod 10 daqiqa amal qiladi. Uni hech kimga bermang.`,
+    ]);
     assert.equal(JSON.stringify(challenge).includes(sentCode), false);
 
     const verify = await worker.fetch(

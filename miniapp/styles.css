@@ -420,17 +420,20 @@ body.auth-required .shell {
 .web-login-page { display: grid; width: min(100%, 460px); gap: 18px; margin: auto; }
 .web-login-brand { display: flex; align-items: center; gap: 12px; }
 .web-login-brand h2 { margin: 4px 0 0; font-size: 22px; }
-.web-login-mark {
-  display: grid;
+.web-login-logo {
+  display: block;
   width: 48px;
   height: 48px;
-  place-items: center;
-  border: 1px solid rgba(53,215,255,.28);
+  flex: 0 0 48px;
   border-radius: 15px;
-  background: rgba(53,215,255,.08);
-  color: var(--cyan);
-  font-weight: 900;
+  object-fit: cover;
 }
+.leaderboards { display: grid; gap: 12px; }
+.leaderboard-card { padding: 14px; border: 1px solid var(--line); border-radius: 16px; background: var(--card); }
+.leaderboard-card h3 { margin: 0 0 10px; font-size: 15px; }
+.leaderboard-list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.leaderboard-list li { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.leaderboard-rank { display: grid; width: 26px; height: 26px; place-items: center; border-radius: 50%; background: rgba(53,215,255,.12); color: var(--cyan); font-size: 12px; font-weight: 800; }
 .web-login-card {
   display: grid;
   gap: 15px;

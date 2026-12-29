@@ -21,18 +21,74 @@ class Repository:
         with self.database.connect() as connection:
             connection.execute(
                 """
-                INSERT INTO users (telegram_id, username, first_name)
-                VALUES (?, ?, ?)
+                INSERT INTO users (telegram_id, username, first_name, nickname)
+                VALUES (?, ?, ?, ?)
                 ON CONFLICT(telegram_id) DO UPDATE SET
                   username=excluded.username,
-                  first_name=excluded.first_name
+                  first_name=excluded.first_name,
+                  nickname=COALESCE(users.nickname, excluded.nickname)
                 """,
-                (telegram_id, username, first_name),
+                (telegram_id, username, first_name, first_name),
             )
             connection.execute(
                 "INSERT OR IGNORE INTO wallets (telegram_id, balance) VALUES (?, 0)",
                 (telegram_id,),
             )
+            connection.execute(
+                """
+                UPDATE users
+                SET id=(
+                  SELECT COALESCE(MAX(existing.id), 0) + 1
+                  FROM users AS existing
+                  WHERE existing.telegram_id != users.telegram_id
+                )
+                WHERE telegram_id = ? AND id IS NULL
+                """,
+                (telegram_id,),
+            )
+
+    def get_user_profile(self, telegram_id: int) -> dict:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT users.id, users.telegram_id, users.nickname,
+                       users.first_name, COALESCE(wallets.balance, 0) AS balance
+                FROM users
+                LEFT JOIN wallets ON wallets.telegram_id = users.telegram_id
+                WHERE users.telegram_id = ?
+                """,
+                (telegram_id,),
+            ).fetchone()
+        if not row:
+            raise LookupError("Foydalanuvchi topilmadi")
+        return dict(row)
+
+    def get_referral_stats(self, telegram_id: int) -> dict:
+        with self.database.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT users.referral_code,
+                       EXISTS (
+                         SELECT 1 FROM referrals
+                         WHERE referred_telegram_id = users.telegram_id
+                       ) AS has_referrer,
+                       (SELECT COUNT(*) FROM referrals
+                         WHERE referrer_telegram_id = users.telegram_id) AS invited_count,
+                       (SELECT COUNT(*) FROM referrals
+                         WHERE referrer_telegram_id = users.telegram_id
+                           AND status = 'rewarded') AS rewarded_count,
+                       (SELECT COALESCE(SUM(referrer_reward), 0) FROM referrals
+                         WHERE referrer_telegram_id = users.telegram_id) AS earned_upcoins,
+                       (SELECT COALESCE(SUM(invitee_reward), 0) FROM referrals
+                         WHERE referred_telegram_id = users.telegram_id
+                           AND status = 'rewarded') AS received_upcoins
+                FROM users WHERE telegram_id = ?
+                """,
+                (telegram_id,),
+            ).fetchone()
+        if not row:
+            raise LookupError("Foydalanuvchi topilmadi")
+        return dict(row)
 
     def get_balance(self, telegram_id: int) -> int:
         with self.database.connect() as connection:

@@ -97,7 +97,9 @@ Telegram OAuth ishlashi uchun BotFather'dagi **Login Widget → Allowed URLs** b
 
 OAuth orqali kirishda `state`, `nonce` va PKCE ishlatiladi; ID token imzosi, manbasi, qabul qiluvchisi va amal qilish muddati serverda tekshiriladi. Muvaffaqiyatli kirgach, bir martalik tasdiqnoma orqali Mini App uchun server imzolagan sessiya beriladi. Telegram ID’ni yolg‘iz yuborish tasdiqlash hisoblanmaydi.
 
-5 xonali kod 10 daqiqa amal qiladi, 5 marta xato urinishdan keyin bekor bo‘ladi. Bir Telegram ID uchun kodni 60 soniyada bir marta va soatiga 3 martagacha, bitta IP manzildan esa soatiga 10 martagacha so‘rash mumkin. Web sessiya 24 soat amal qiladi. Yangi jadvallarni yaratish uchun `migrations/0028_web_login.sql` va `migrations/0029_telegram_oidc.sql` migratsiyalarini masofadan qo‘llang.
+5 xonali kod 10 daqiqa amal qiladi, 5 marta xato urinishdan keyin bekor bo‘ladi. Bir Telegram ID uchun kodni 60 soniyada bir marta va soatiga 3 martagacha, bitta IP manzildan esa soatiga 10 martagacha so‘rash mumkin. Kod yuborilganda bot Follow Buyurtma ID, Telegram ID va tasdiqlash kodini uchta alohida xabarda yuboradi. Web sessiya 24 soat amal qiladi.
+
+`migrations/0030_distinct_internal_user_ids.sql` foydalanuvchining ichki ID raqamini Telegram ID’dan ajratib qayta raqamlaydi; `0031_marketplace_target_types.sql` buyurtma maqsadi va tekshiruv URL’i ustunlarini qo‘shadi. Worker’ni yangilashdan oldin ikkala D1 migratsiyasini masofadan qo‘llang.
 
 ## API himoyasi
 
@@ -146,11 +148,17 @@ Bot `/start` dan keyin tilni bir marta so'raydi va tanlovni D1'da saqlaydi; foyd
 
 ## Referral tizimi
 
-Foydalanuvchi botdagi **Do‘st taklif qilish** tugmasi yoki `/referral` orqali shaxsiy havolasini oladi. Taklif qilingan user havola orqali botni boshlasa, uning birinchi buyurtmasi muvaffaqiyatli yaratilganda taklif qiluvchiga 2 UPcoin, yangi userga esa tasodifiy 1–5 UPcoin beriladi. Mukofot va tranzaksiyalar buyurtma bilan bir D1 batch ichida yoziladi; referral har bir user uchun faqat bir marta hisoblanadi, o‘zini taklif qilish mumkin emas. Mini App profilida referral kodi, takliflar soni va bonuslar ko‘rsatiladi.
+Foydalanuvchi botdagi **Do‘st taklif qilish** tugmasi yoki `/referral` orqali ulashish tugmasi bor ommaviy xabar hamda alohida shaxsiy statistika oladi. Taklif qilingan user havola orqali botni boshlasa, uning birinchi buyurtmasi muvaffaqiyatli yaratilganda taklif qiluvchiga 2 UPcoin, yangi userga esa tasodifiy 1–5 UPcoin beriladi. Mukofot va tranzaksiyalar buyurtma bilan bir D1 batch ichida yoziladi; referral har bir user uchun faqat bir marta hisoblanadi, o‘zini taklif qilish mumkin emas. Mini App profilida referral kodi, takliflar soni va bonuslar ko‘rsatiladi.
 
 ## Buyurtmalar marketplace'i
 
-Mini App'dagi **Buyurtmalar** sahifasi boshqa foydalanuvchilarning faol kanal buyurtmalarini, rasm va havola bilan ko‘rsatadi. Buyurtma berishda ochiq `@username` yoki `https://t.me/username` manzili, obunachilar soni va har bir obunaga beriladigan UPcoin belgilanadi. Buyurtma @FollowBuyurtmalar kanaliga rasm va **Obuna bo‘lish / Tekshirish** tugmalari bilan chiqariladi. Obunani Worker Telegram orqali tekshiradi; bir foydalanuvchi bitta buyurtmani faqat bir marta bajara oladi va mukofot tasdiqdan keyin beriladi. Buyurtma soni to‘lgach, e’lon o‘chiriladi va buyurtma marketplace’dan yo‘qoladi; egasi tarixda, adminlar esa admin panelida ko‘ra oladi.
+Mini App bosh sahifasida eng ko‘p buyurtma berganlar va eng ko‘p do‘st taklif qilganlar uchun alohida leaderboard ko‘rsatiladi.
+
+Mini App'dagi **Buyurtmalar** sahifasi faol buyurtmalarni maqsad turiga mos havola bilan ko‘rsatadi. Buyurtma Telegram kanal/guruh, bot yoki sayt uchun yaratiladi; kanal va guruhda ochiq `@username` yoki `https://t.me/username` manzili, auditoriya soni va har bir bajarishga beriladigan UPcoin belgilanadi. Kanal/guruh a’zoligini Worker Telegram orqali tekshirishi uchun FollowBuyurtma bot tegishli kanal/guruhda administrator bo‘lishi kerak.
+
+Bot yoki sayt buyurtmasida egasining ommaviy HTTPS tekshiruv backend’i ko‘rsatiladi. Bot backend’i `GET ?telegram_id=<id>` so‘roviga `{"started":true}`, sayt backend’i esa `{"registered":true}` qaytarishi kerak. Tekshiruv URL’ida query string yoki maxfiy kalit bo‘lmasin; bot tokeni FollowBuyurtma’da so‘ralmaydi va saqlanmaydi. Tekshiruvda faqat GET ishlatiladi, redirect kuzatilmaydi va javob 5 soniyada kelishi kerak.
+
+Buyurtma @FollowBuyurtmalar kanaliga rasm va **Ochish / Tekshirish** tugmalari bilan chiqariladi. Bir foydalanuvchi bitta buyurtmani faqat bir marta bajaradi va mukofot tekshiruvdan keyin beriladi. Buyurtma soni to‘lgach, e’lon o‘chiriladi va buyurtma marketplace’dan yo‘qoladi; egasi tarixda, adminlar esa admin panelida ko‘ra oladi.
 
 Obunani tekshirish uchun bot har bir reklama qilinadigan kanalda administrator bo'lishi, @FollowBuyurtmalar kanalida esa post o'chirish huquqiga ega admin bo'lishi kerak. Buyurtma botdagi **Yangi Buyurtma** tugmasi yoki Mini App orqali yaratiladi.
 

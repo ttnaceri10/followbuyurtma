@@ -111,6 +111,19 @@ def test_user_language_is_persisted(tmp_path) -> None:
     assert repository.get_language(42) == "rus"
 
 
+def test_bot_profile_keeps_internal_id_separate_from_telegram_id(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'user-profile.db'}")
+    database.migrate()
+    repository = Repository(database)
+    repository.ensure_user(42, "ali", "Ali")
+
+    profile = repository.get_user_profile(42)
+
+    assert profile["id"] != profile["telegram_id"]
+    assert profile["telegram_id"] == 42
+    assert profile["nickname"] == "Ali"
+
+
 def test_payment_duplicate_is_credited_once(tmp_path) -> None:
     database = Database(f"sqlite:///{tmp_path / 'payments.db'}")
     database.migrate()

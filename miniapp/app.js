@@ -66,6 +66,7 @@ let subscriptionMessage = "";
 let subscriptionMessageIsError = false;
 let profile = null;
 let referralData = null;
+let leaderboardData = { order_users: [], invited_users: [] };
 let promoData = { redemptions: [], pending_discount: null };
 let premiumData = { plans: [], membership: null, pending_request: null };
 let loadError = "";
@@ -246,6 +247,7 @@ function renderHome() {
       ${metric(active.length, "Faol buyurtma")}
       ${metric(doneSubscribers, "Bajarilgan")}
     </section>
+    ${renderLeaderboards()}
     ${renderGlobalSubscriptions(true)}
     <h2 class="section-title">Tadbirlar</h2>
     ${renderEventCards()}
@@ -263,6 +265,29 @@ function renderHome() {
     <h2 class="section-title">So‘nggi buyurtmalar</h2>
     ${renderOrderList(allOrders.slice(0, 3), "Hozircha buyurtmalar yo‘q")}
     ${renderFooter()}
+  `;
+}
+
+function renderLeaderboards() {
+  const renderList = (users, emptyText) => users.length
+    ? `<ol class="leaderboard-list">${users.map((user, index) => `
+        <li><span class="leaderboard-rank">${index + 1}</span>
+          <strong>${escapeHtml(user.nickname)}</strong>
+          <span>${escapeHtml(user.score)}</span></li>
+      `).join("")}</ol>`
+    : `<p class="form-hint">${emptyText}</p>`;
+  return `
+    <section class="leaderboards">
+      <h2 class="section-title">Leaderboard</h2>
+      <article class="leaderboard-card">
+        <h3>Eng ko‘p buyurtma berganlar</h3>
+        ${renderList(leaderboardData.order_users, "Hozircha buyurtmalar yo‘q.")}
+      </article>
+      <article class="leaderboard-card">
+        <h3>Eng ko‘p do‘st taklif qilganlar</h3>
+        ${renderList(leaderboardData.invited_users, "Hozircha takliflar yo‘q.")}
+      </article>
+    </section>
   `;
 }
 
@@ -403,7 +428,7 @@ function renderOrderList(orders, emptyMessage, filter = "") {
         </button>
         ${order.channel_username ? `
           <div class="order-channel-summary">
-            <a class="channel-link" href="https://t.me/${encodeURIComponent(order.channel_username.slice(1))}"
+            <a class="channel-link" href="${escapeHtml(order.target_url || `https://t.me/${encodeURIComponent(order.channel_username.slice(1))}`)}"
               target="_blank" rel="noopener noreferrer">
               ${escapeHtml(order.channel_title || order.channel_username)}
             </a>
@@ -454,7 +479,7 @@ function renderOrderList(orders, emptyMessage, filter = "") {
 function renderMarketplaceOrders(filter = "") {
   const needle = filter.trim().toLowerCase();
   const visible = marketOrders.filter(order =>
-    `${order.public_id} ${order.channel_title} ${order.channel_username}`
+    `${order.public_id} ${order.channel_title} ${order.channel_username} ${order.target_type}`
       .toLowerCase()
       .includes(needle)
   );
@@ -482,7 +507,9 @@ function renderMarketplaceOrders(filter = "") {
         </div>
         <div class="market-order-actions">
           <a class="secondary-button" href="${escapeHtml(order.channel_url)}"
-            target="_blank" rel="noopener noreferrer">Obuna bo‘lish</a>
+            target="_blank" rel="noopener noreferrer">${order.target_type === "telegram_bot"
+              ? "Botni ochish"
+              : order.target_type === "website" ? "Saytni ochish" : "Obuna bo‘lish"}</a>
           <button class="primary-button" type="button" data-verify-order="${Number(order.id)}">
             Tekshirish
           </button>
@@ -496,7 +523,7 @@ function renderMarketplaceOrders(filter = "") {
 function renderSubscribedOrders(filter = "") {
   const needle = filter.trim().toLowerCase();
   const visible = subscribedOrders.filter(order =>
-    `${order.public_id} ${order.channel_title} ${order.channel_username}`
+    `${order.public_id} ${order.channel_title} ${order.channel_username} ${order.target_type}`
       .toLowerCase()
       .includes(needle)
   );
@@ -568,13 +595,28 @@ function renderCreateOrder() {
   return `
     <section class="hero">
       <h2>Yangi buyurtma</h2>
-      <p>Kanalni tanlang, kerakli obunachilar sonini kiriting va har bir tasdiqlangan obuna uchun mukofotni belgilang.</p>
+      <p>Maqsad turini tanlang, kerakli odamlar sonini kiriting va har bir tasdiqlangan amal uchun mukofotni belgilang.</p>
     </section>
     <form id="orderForm" class="form-card">
       <label class="field">
-        <span>Ochiq Telegram kanal havolasi</span>
-        <input name="channel_username" maxlength="100"
+        <span>Buyurtma manzili turi</span>
+        <select name="target_type">
+          <option value="telegram_channel">Telegram kanal</option>
+          <option value="telegram_group">Telegram guruh</option>
+          <option value="telegram_bot">Telegram bot</option>
+          <option value="website">Sayt</option>
+        </select>
+      </label>
+      <label class="field">
+        <span class="order-target-label">Ochiq Telegram kanal havolasi</span>
+        <input name="target_url" maxlength="500"
           placeholder="@kanal_nomi yoki https://t.me/kanal_nomi" required>
+      </label>
+      <label class="field order-verification-field" hidden>
+        <span>Faqat o‘qish uchun tekshiruv backend URL’i</span>
+        <input name="verification_api_url" type="url" maxlength="500"
+          placeholder="https://api.example.com/check" autocomplete="url">
+        <small class="form-hint order-verification-hint"></small>
       </label>
       <label class="field">
         <span>Obunachilar soni</span>
@@ -592,7 +634,7 @@ function renderCreateOrder() {
         </select>
       </label>
       <p class="total-box">To‘lanadi: <strong id="orderTotal">0</strong> <span id="orderUnit">UPcoin</span> <span id="orderDiscount"></span></p>
-      <p class="form-hint">Bot tekshiruvi uchun reklama qilinadigan kanalda admin bo‘lishi kerak. Buyurtma @FollowBuyurtmalar kanalida ham e’lon qilinadi.</p>
+      <p class="form-hint">Bot tokeni so‘ralmaydi yoki saqlanmaydi. Bot backend faqat GET so‘rovini qabul qilib, telegram_id bo‘yicha {"started":true} qaytarishi kerak; sayt backend esa {"registered":true} qaytaradi. Buyurtma @FollowBuyurtmalar kanalida e’lon qilinadi.</p>
       <p class="form-hint">Buyurtma joylanganda UPcoin balansdan yechiladi; haqiqiy obunachiga tasdiqdan keyin mukofot beriladi.</p>
       <button class="primary-button" type="submit">Buyurtmani yaratish</button>
       <div id="formMessage" aria-live="polite"></div>
@@ -619,6 +661,7 @@ function renderProfile() {
     </section>
     <section class="profile-card">
       <div class="profile-row"><span>Telegram username</span><strong>${escapeHtml(profile.username ? `@${profile.username}` : "Ko‘rsatilmagan")}</strong></div>
+      <div class="profile-row"><span>ID</span><strong>${escapeHtml(profile.id)}</strong></div>
       <div class="profile-row"><span>Telegram ID</span><strong>${escapeHtml(profile.telegram_id)}</strong></div>
       <div class="profile-row"><span>UPcoin balans</span><strong>${escapeHtml(profile.balance)} UPcoin</strong></div>
       <div class="profile-row"><span>Ro‘yxatdan o‘tgan</span><strong>${escapeHtml(formatTashkent(profile.registered_at))}</strong></div>
@@ -2580,7 +2623,7 @@ function renderWebLogin() {
   return `
     <section class="web-login-page">
       <div class="web-login-brand">
-        <span class="web-login-mark">FB</span>
+        <img class="web-login-logo" src="/miniapp/logo.png" alt="Follow Buyurtma logosi">
         <div><p class="eyebrow">FOLLOW BUYURTMA</p><h2>Hisobingizga kiring</h2></div>
       </div>
       <section class="web-login-card">
@@ -5425,6 +5468,36 @@ function bindTopupForm() {
 function bindOrderForm() {
   const form = page.querySelector("#orderForm");
   if (!form) return;
+  const targetType = form.elements.target_type;
+  const targetInput = form.elements.target_url;
+  const targetLabel = form.querySelector(".order-target-label");
+  const verificationField = form.querySelector(".order-verification-field");
+  const verificationInput = form.elements.verification_api_url;
+  const verificationHint = form.querySelector(".order-verification-hint");
+  const syncTargetFields = () => {
+    const type = targetType.value;
+    const labels = {
+      telegram_channel: ["Ochiq Telegram kanal havolasi", "@kanal_nomi yoki https://t.me/kanal_nomi"],
+      telegram_group: ["Ochiq Telegram guruh havolasi", "@guruh_nomi yoki https://t.me/guruh_nomi"],
+      telegram_bot: ["Telegram bot havolasi yoki username’i", "@mening_botim yoki https://t.me/mening_botim"],
+      website: ["Saytning HTTPS havolasi", "https://example.com"],
+    };
+    [targetLabel.textContent, targetInput.placeholder] = labels[type];
+    targetInput.type = type === "website" ? "url" : "text";
+    targetInput.pattern = type === "telegram_bot"
+      ? "(?:@?[A-Za-z0-9_]{5,32}bot|https?://(?:www\\.)?t\\.me/[A-Za-z0-9_]{5,32}bot/?)"
+      : type === "website"
+        ? ""
+        : "(?:@?[A-Za-z0-9_]{5,32}|https?://(?:www\\.)?t\\.me/[A-Za-z0-9_]{5,32}/?)";
+    const needsBackend = type === "telegram_bot" || type === "website";
+    verificationField.hidden = !needsBackend;
+    verificationInput.required = needsBackend;
+    verificationHint.textContent = type === "telegram_bot"
+      ? "GET ?telegram_id=<id> javobida {\"started\":true} bo‘lishi kerak."
+      : "GET ?telegram_id=<id> javobida {\"registered\":true} bo‘lishi kerak. URL’da maxfiy kalit bo‘lmasin.";
+  };
+  targetType.addEventListener("change", syncTargetFields);
+  syncTargetFields();
   const count = form.elements.subscribers;
   const perSubscriber = form.elements.per_subscriber_upcoins;
   const total = page.querySelector("#orderTotal");
@@ -5456,14 +5529,19 @@ function bindOrderForm() {
       message.className = "error";
       return;
     }
-    if (!await confirmOrderBotAdmin()) return;
+    if (
+      (targetType.value === "telegram_channel" || targetType.value === "telegram_group") &&
+      !await confirmOrderBotAdmin()
+    ) return;
     button.disabled = true;
     message.textContent = "";
     try {
       const orderData = {
         subscribers,
         per_subscriber_upcoins: perCoin,
-        channel_username: form.elements.channel_username.value.trim(),
+        target_type: targetType.value,
+        target_url: targetInput.value.trim(),
+        verification_api_url: verificationInput.value.trim() || null,
       };
       if (form.elements.payment_method.value === "stars") {
         const invoice = await api("/api/me/orders/stars", {
@@ -5557,6 +5635,7 @@ async function loadData() {
     eventData,
     contestData,
     subscriptionsData,
+    leaderboardResult,
     promoResult,
     gameResult,
     topupResult,
@@ -5569,6 +5648,7 @@ async function loadData() {
     api("/api/me/events"),
     api("/api/me/contests"),
     api("/api/me/subscriptions"),
+    api("/api/me/leaderboards"),
     api("/api/me/promocodes"),
     api("/api/me/games"),
     api("/api/me/upcoin-options"),
@@ -5590,6 +5670,7 @@ async function loadData() {
   events = eventData.events;
   contests = contestData.contests;
   globalSubscriptions = subscriptionsData.channels;
+  leaderboardData = leaderboardResult;
   promoData = promoResult;
   games = gameResult.games;
   topupOptions = topupResult;

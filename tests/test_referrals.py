@@ -47,6 +47,31 @@ def test_referral_codes_are_unique() -> None:
         )
 
 
+def test_internal_user_id_migration_separates_it_from_telegram_id() -> None:
+    connection = sqlite3.connect(":memory:")
+    migrations = Path(__file__).resolve().parent.parent / "migrations"
+    for migration in sorted(migrations.glob("*.sql")):
+        if migration.name == "0030_distinct_internal_user_ids.sql":
+            connection.executemany(
+                """
+                INSERT INTO users (telegram_id, id, username, first_name)
+                VALUES (?, ?, ?, ?)
+                """,
+                [
+                    (1258012345, 1258012345, "first", "First"),
+                    (9876543210, 9876543210, "second", "Second"),
+                ],
+            )
+        connection.executescript(migration.read_text(encoding="utf-8"))
+
+    identities = connection.execute(
+        "SELECT id, telegram_id FROM users ORDER BY telegram_id"
+    ).fetchall()
+    assert len(identities) == 2
+    assert all(user_id != telegram_id for user_id, telegram_id in identities)
+    assert len({user_id for user_id, _ in identities}) == 2
+
+
 def test_first_order_credits_referral_rewards_once() -> None:
     connection = referral_database()
     connection.executemany(

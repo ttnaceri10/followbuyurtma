@@ -4,6 +4,7 @@ import re
 import time
 from collections.abc import Callable
 from typing import Any, TypeVar
+from urllib.parse import quote
 
 import httpx
 from aiogram import Bot, Dispatcher, F, Router
@@ -69,6 +70,10 @@ TEXTS = {
         "invalid_language": "Til kodi noto'g'ri. uz, rus yoki eng dan foydalaning.",
         "language_usage": "Tilni o'zgartirish: /lang uz, /lang rus yoki /lang eng",
         "welcome": "Follow Buyurtma xizmatiga xush kelibsiz.",
+        "welcome_new_user": "Yangi akkauntingiz tayyor. Buyurtma berish, UPcoin ishlash va do‘stlarni taklif qilish imkoniyatlaridan foydalaning.",
+        "required_list": "Majburiy kanal va guruhlar:",
+        "welcome_referral": "Siz do‘stingiz taklif havolasi orqali ro‘yxatdan o‘tdingiz. Birinchi buyurtmangizni yaratganingizda referral bonusi hisobingizga qo‘shiladi.",
+        "account_info": "Akkaunt ma’lumotlari:\nNickname: {nickname}\nID: {user_id}\nTelegram ID: {telegram_id}\nBalans: {balance} UPcoin",
         "banned": "Hisobingiz bloklangan. Yordam uchun administratorga murojaat qiling.",
         "telegram_id_link_invalid": "Telegram ID tasdiqlash kodi noto'g'ri yoki eskirgan. Mini App profilidan yangi kod oling.",
         "telegram_id_link_failed": "Telegram ID o'zgartirilmadi. Mini App profilidan yangi kod olib qayta urinib ko'ring.",
@@ -76,6 +81,9 @@ TEXTS = {
         "referral": "📨 Do‘st taklif qilish",
         "referral_unavailable": "Referral ma’lumotlarini hozir olib bo‘lmadi.",
         "referral_summary": "Taklif havolangiz:\n{link}\n\nTaklif qilinganlar: {invited}\nBirinchi buyurtma qilganlar: {rewarded}\nTakliflardan daromad: {earned} UPcoin\nO‘zingiz olgan referral bonuslari: {received} UPcoin\n\nDo‘stingiz birinchi buyurtmasini yaratganda, sizga 2 UPcoin, unga esa tasodifiy 1–5 UPcoin bonus beriladi.",
+        "referral_public": "Follow Buyurtma’ga qo‘shiling va UPcoin ishlang!\n\nMening taklif havolam:\n{link}",
+        "referral_share": "Ulashish",
+        "referral_private": "Shaxsiy taklif statistikangiz:\nTaklif qilgan do‘stlaringiz: {invited}\nTakliflardan jami ishlaganingiz: {earned} UPcoin",
         "referral_order_bonus": "Referral bonusi: sizga {amount} UPcoin berildi.",
         "join_required": "Davom etish uchun quyidagi kanal/guruhlarga obuna bo'ling va pastdagi tekshirish tugmasini bosing:\n{channels}",
         "not_subscribed": "Hali barcha kanal/guruhlarga obuna bo'lmagansiz.",
@@ -118,6 +126,10 @@ TEXTS = {
         "invalid_language": "Неверный код языка. Используйте uz, rus или eng.",
         "language_usage": "Сменить язык: /lang uz, /lang rus или /lang eng",
         "welcome": "Добро пожаловать в Follow Buyurtma.",
+        "welcome_new_user": "Ваш аккаунт готов. Создавайте заказы, зарабатывайте UPcoin и приглашайте друзей.",
+        "required_list": "Обязательные каналы и группы:",
+        "welcome_referral": "Вы зарегистрировались по приглашению друга. Реферальный бонус будет начислен после создания вашего первого заказа.",
+        "account_info": "Данные аккаунта:\nНикнейм: {nickname}\nID: {user_id}\nTelegram ID: {telegram_id}\nБаланс: {balance} UPcoin",
         "banned": "Ваш аккаунт заблокирован. Обратитесь к администратору за помощью.",
         "telegram_id_link_invalid": "Код подтверждения Telegram ID неверен или устарел. Получите новый код в профиле Mini App.",
         "telegram_id_link_failed": "Telegram ID не изменён. Получите новый код в профиле Mini App и попробуйте ещё раз.",
@@ -125,6 +137,9 @@ TEXTS = {
         "referral": "📨 Пригласить друга",
         "referral_unavailable": "Не удалось получить данные рефералов.",
         "referral_summary": "Ваша ссылка:\n{link}\n\nПриглашено: {invited}\nСоздали первый заказ: {rewarded}\nЗаработано на приглашениях: {earned} UPcoin\nПолучено реферальных бонусов: {received} UPcoin\n\nКогда друг создаст первый заказ, вы получите 2 UPcoin, а он — случайный бонус 1–5 UPcoin.",
+        "referral_public": "Присоединяйтесь к Follow Buyurtma и зарабатывайте UPcoin!\n\nМоя ссылка-приглашение:\n{link}",
+        "referral_share": "Поделиться",
+        "referral_private": "Ваша личная статистика приглашений:\nПриглашено друзей: {invited}\nВсего заработано с приглашений: {earned} UPcoin",
         "referral_order_bonus": "Реферальный бонус: вам начислено {amount} UPcoin.",
         "join_required": "Чтобы продолжить, подпишитесь на каналы/группы и нажмите кнопку проверки ниже:\n{channels}",
         "not_subscribed": "Вы ещё не подписались на все каналы/группы.",
@@ -167,6 +182,10 @@ TEXTS = {
         "invalid_language": "Invalid language code. Use uz, rus, or eng.",
         "language_usage": "Change language: /lang uz, /lang rus, or /lang eng",
         "welcome": "Welcome to Follow Buyurtma.",
+        "welcome_new_user": "Your account is ready. Place orders, earn UPcoin, and invite your friends.",
+        "required_list": "Required channels and groups:",
+        "welcome_referral": "You joined through a friend's invite link. Your referral bonus will be credited after you create your first order.",
+        "account_info": "Account information:\nNickname: {nickname}\nID: {user_id}\nTelegram ID: {telegram_id}\nBalance: {balance} UPcoin",
         "banned": "Your account is blocked. Please contact an administrator for help.",
         "telegram_id_link_invalid": "The Telegram ID confirmation code is invalid or expired. Get a new code in the Mini App profile.",
         "telegram_id_link_failed": "Telegram ID was not changed. Get a new code in the Mini App profile and try again.",
@@ -174,6 +193,9 @@ TEXTS = {
         "referral": "📨 Invite a friend",
         "referral_unavailable": "Referral information is currently unavailable.",
         "referral_summary": "Your invite link:\n{link}\n\nInvited: {invited}\nCreated a first order: {rewarded}\nEarned from invites: {earned} UPcoin\nReferral bonuses received: {received} UPcoin\n\nWhen your friend creates their first order, you receive 2 UPcoin and they receive a random 1–5 UPcoin bonus.",
+        "referral_public": "Join Follow Buyurtma and earn UPcoin!\n\nMy invite link:\n{link}",
+        "referral_share": "Share",
+        "referral_private": "Your private invite statistics:\nFriends invited: {invited}\nTotal earned from invites: {earned} UPcoin",
         "referral_order_bonus": "Referral bonus: {amount} UPcoin credited to you.",
         "join_required": "Subscribe to these channels/groups and press the check button below:\n{channels}",
         "not_subscribed": "You have not subscribed to all required channels/groups yet.",
@@ -535,19 +557,58 @@ def build_bot(settings: Settings, repository: Repository):
             return False
         return True
 
-    async def send_welcome(message: Message, lang: str) -> None:
+    async def send_welcome(
+        message: Message,
+        lang: str,
+        show_optional_channels: bool = True,
+        user_id: int | None = None,
+    ) -> None:
         await message.answer(localized(lang, "welcome"), reply_markup=main_menu(lang))
-        try:
-            _, optional = await subscription_channels()
-        except (ValueError, httpx.HTTPError):
-            logger.exception("Could not retrieve optional subscription channels")
-            await message.answer(localized(lang, "check_failed"))
+        if show_optional_channels:
+            try:
+                _, optional = await subscription_channels()
+            except (ValueError, httpx.HTTPError):
+                logger.exception("Could not retrieve optional subscription channels")
+                await message.answer(localized(lang, "check_failed"))
+                return
+            if optional:
+                links = "\n".join(
+                    f"• {channel} — https://t.me/{channel[1:]}" for channel in optional
+                )
+                await message.answer(localized(lang, "optional_channels", channels=links))
+        get_user_profile = getattr(repository, "get_user_profile", None)
+        target_user_id = user_id or (
+            message.from_user.id if message.from_user else None
+        )
+        if target_user_id is None or not callable(get_user_profile):
+            logger.error("User profile lookup is unavailable for bot welcome message")
+            await message.answer(localized(lang, "generic_error"))
             return
-        if optional:
-            links = "\n".join(
-                f"• {channel} — https://t.me/{channel[1:]}" for channel in optional
-            )
-            await message.answer(localized(lang, "optional_channels", channels=links))
+        try:
+            profile = await _repository_call(get_user_profile, target_user_id)
+        except (ValueError, LookupError, httpx.HTTPError):
+            logger.exception("Could not retrieve bot profile for user %s", target_user_id)
+            await message.answer(localized(lang, "generic_error"))
+            return
+        await message.answer(localized(
+            lang,
+            "account_info",
+            nickname=profile.get("nickname") or profile.get("first_name") or "—",
+            user_id=profile["id"],
+            telegram_id=profile["telegram_id"],
+            balance=profile["balance"],
+        ))
+        if target_user_id in new_users_pending_welcome:
+            new_users_pending_welcome.discard(target_user_id)
+            await message.answer(localized(lang, "welcome_new_user"))
+            try:
+                stats = await _repository_call(repository.get_referral_stats, target_user_id)
+            except (ValueError, httpx.HTTPError):
+                logger.exception("Could not retrieve referral onboarding data for user %s", target_user_id)
+                await message.answer(localized(lang, "generic_error"))
+                return
+            if stats.get("has_referrer"):
+                await message.answer(localized(lang, "welcome_referral"))
 
     async def send_referral_info(message: Message, lang: str) -> None:
         user = message.from_user
@@ -569,24 +630,71 @@ def build_bot(settings: Settings, repository: Repository):
             await message.answer(localized(lang, "referral_unavailable"))
             return
         link = f"https://t.me/{bot_username}?start=ref_{code}"
+        await message.answer(
+            localized(lang, "referral_public", link=link),
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[[
+                InlineKeyboardButton(
+                    text=localized(lang, "referral_share"),
+                    url=(
+                        "https://t.me/share/url?url="
+                        f"{quote(link, safe='')}&text="
+                        f"{quote(localized(lang, 'referral_public', link=''), safe='')}"
+                    ),
+                ),
+            ]]),
+        )
         await message.answer(localized(
             lang,
-            "referral_summary",
-            link=link,
+            "referral_private",
             invited=stats.get("invited_count", 0),
-            rewarded=stats.get("rewarded_count", 0),
             earned=stats.get("earned_upcoins", 0),
-            received=stats.get("received_upcoins", 0),
         ))
+
+    new_users_pending_welcome: set[int] = set()
 
     async def continue_start(
         message: Message,
         lang: str,
     ) -> None:
         user = message.from_user
-        if user and not await has_access(message, user.id, lang):
+        if not user:
             return
-        await send_welcome(message, lang)
+        try:
+            required, optional = await subscription_channels()
+        except (ValueError, httpx.HTTPError):
+            logger.exception("Could not retrieve start subscription channels")
+            await message.answer(localized(lang, "check_failed"))
+            return
+        try:
+            subscribed, _ = await membership_status(user.id, required)
+        except TelegramAPIError:
+            logger.exception("Telegram membership check failed during start for user %s", user.id)
+            await message.answer(localized(lang, "check_failed"))
+            return
+        if not subscribed:
+            await message.answer(
+                localized(
+                    lang,
+                    "join_required",
+                    channels="\n".join(f"• {channel}" for channel in required),
+                ),
+                reply_markup=membership_keyboard(lang, required),
+            )
+            if optional:
+                optional_links = "\n".join(
+                    f"• {channel} — https://t.me/{channel[1:]}" for channel in optional
+                )
+                await message.answer(localized(lang, "optional_channels", channels=optional_links))
+            return
+        if required:
+            required_links = "\n".join(f"• {channel}" for channel in required)
+            await message.answer(localized(lang, "required_list") + "\n" + required_links)
+        if optional:
+            optional_links = "\n".join(
+                f"• {channel} — https://t.me/{channel[1:]}" for channel in optional
+            )
+            await message.answer(localized(lang, "optional_channels", channels=optional_links))
+        await send_welcome(message, lang, show_optional_channels=False)
 
     @router.message(CommandStart())
     async def start(message: Message, command: CommandObject) -> None:
@@ -623,6 +731,7 @@ def build_bot(settings: Settings, repository: Repository):
         await ensure_user(user.id, user.username, user.first_name, referral_code)
         lang = await user_language(user.id)
         if lang not in TEXTS:
+            new_users_pending_welcome.add(user.id)
             await message.answer(
                 localized("uz", "choose_language"),
                 reply_markup=language_keyboard(),
@@ -785,7 +894,7 @@ def build_bot(settings: Settings, repository: Repository):
                 reply_markup=membership_keyboard(lang, required),
             )
             return
-        await send_welcome(message, lang)
+        await send_welcome(message, lang, user_id=user.id)
 
     @router.callback_query(F.data == "check_membership")
     async def check_membership_callback(callback: CallbackQuery) -> None:
@@ -805,7 +914,7 @@ def build_bot(settings: Settings, repository: Repository):
         message = callback.message
         if isinstance(message, Message):
             await message.edit_reply_markup(reply_markup=None)
-            await send_welcome(message, lang)
+            await send_welcome(message, lang, user_id=user.id)
 
     @router.message(F.text.in_(set(MENU_LABELS["earn_upcoins"].values())))
     async def earn_upcoins(message: Message) -> None:
