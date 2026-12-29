@@ -38,7 +38,7 @@ class Repository:
                 """
                 UPDATE users
                 SET id=(
-                  SELECT COALESCE(MAX(existing.id), 0) + 1
+                  SELECT COALESCE(MAX(existing.id), 99999999) + 1
                   FROM users AS existing
                   WHERE existing.telegram_id != users.telegram_id
                 )

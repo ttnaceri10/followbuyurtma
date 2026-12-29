@@ -31,21 +31,63 @@ class Database:
                     connection.execute(
                         f"ALTER TABLE users ADD COLUMN {name} {column_type}"
                     )
+            has_legacy_ids = connection.execute("""
+                SELECT 1 FROM users
+                WHERE id IS NOT NULL AND (id < 100000000 OR id > 999999999)
+                LIMIT 1
+            """).fetchone()
+            if has_legacy_ids:
+                connection.execute("DROP INDEX IF EXISTS idx_users_internal_id")
+                connection.execute("""
+                    WITH ranked_users AS (
+                      SELECT telegram_id,
+                             100000000 + ROW_NUMBER() OVER (
+                               ORDER BY registered_at, telegram_id
+                             ) - 1 AS internal_id
+                      FROM users
+                    )
+                    UPDATE users SET id = (
+                      SELECT internal_id FROM ranked_users
+                      WHERE ranked_users.telegram_id = users.telegram_id
+                    )
+                """)
             connection.execute("""
-                WITH ranked_users AS (
+                WITH id_base AS (
+                  SELECT COALESCE(MAX(id), 99999999) AS max_id FROM users
+                ),
+                unassigned_users AS (
                   SELECT telegram_id,
-                         ROW_NUMBER() OVER (ORDER BY registered_at, telegram_id) AS internal_id
-                  FROM users
+                         ROW_NUMBER() OVER (
+                           ORDER BY registered_at, telegram_id
+                         ) AS row_number
+                  FROM users WHERE id IS NULL
                 )
                 UPDATE users SET id = (
-                  SELECT internal_id FROM ranked_users
-                  WHERE ranked_users.telegram_id = users.telegram_id
+                  SELECT id_base.max_id + unassigned_users.row_number
+                  FROM id_base, unassigned_users
+                  WHERE unassigned_users.telegram_id = users.telegram_id
                 )
                 WHERE id IS NULL
             """)
             connection.execute(
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_internal_id ON users(id)"
             )
+            connection.executescript("""
+                CREATE TRIGGER IF NOT EXISTS users_internal_id_range_insert
+                BEFORE INSERT ON users
+                WHEN NEW.id IS NOT NULL
+                  AND (NEW.id < 100000000 OR NEW.id > 999999999)
+                BEGIN
+                  SELECT RAISE(ABORT, 'Internal user ID must be nine digits');
+                END;
+                CREATE TRIGGER IF NOT EXISTS users_internal_id_range_update
+                BEFORE UPDATE OF id ON users
+                WHEN NEW.id IS NOT NULL
+                  AND (NEW.id < 100000000 OR NEW.id > 999999999)
+                BEGIN
+                  SELECT RAISE(ABORT, 'Internal user ID must be nine digits');
+                END;
+            """)
             referral_migration = (
                 Path(__file__).resolve().parent.parent
                 / "migrations"

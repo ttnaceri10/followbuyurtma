@@ -51,7 +51,7 @@ async def test_language_selection_saves_preference_and_replies(
 
         def get_user_profile(self, _telegram_id: int) -> dict:
             return {
-                "id": 7,
+                "id": 100_000_000,
                 "telegram_id": 42,
                 "nickname": "Test",
                 "first_name": "Test",
@@ -103,7 +103,7 @@ async def test_language_selection_saves_preference_and_replies(
         TEXTS[language]["welcome"],
         TEXTS[language]["account_info"].format(
             nickname="Test",
-            user_id=7,
+            user_id=100_000_000,
             telegram_id=42,
             balance=0,
         ),

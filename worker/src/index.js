@@ -2697,7 +2697,7 @@ async function ensureUser(db, user) {
     `).bind(user.id, user.id),
     db.prepare(`
       UPDATE users SET id = (
-          SELECT COALESCE(MAX(existing.id), 0) + 1
+          SELECT COALESCE(MAX(existing.id), 99999999) + 1
           FROM users AS existing
           WHERE existing.telegram_id != users.telegram_id
         ),
@@ -6935,7 +6935,11 @@ async function handleRequest(request, env) {
           "INSERT INTO wallets (telegram_id, balance) VALUES (?, 0)",
         ).bind(telegramId),
         db.prepare(
-          "UPDATE users SET id = rowid WHERE telegram_id = ?",
+          `UPDATE users SET id = (
+             SELECT COALESCE(MAX(existing.id), 99999999) + 1
+             FROM users AS existing
+             WHERE existing.telegram_id != users.telegram_id
+           ) WHERE telegram_id = ?`,
         ).bind(telegramId),
       ]);
       return json({ ok: true }, 201);

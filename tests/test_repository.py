@@ -1,3 +1,8 @@
+import sqlite3
+from pathlib import Path
+
+import pytest
+
 from app.database import Database
 from app.repository import Repository
 
@@ -120,8 +125,53 @@ def test_bot_profile_keeps_internal_id_separate_from_telegram_id(tmp_path) -> No
     profile = repository.get_user_profile(42)
 
     assert profile["id"] != profile["telegram_id"]
+    assert 100_000_000 <= profile["id"] <= 999_999_999
     assert profile["telegram_id"] == 42
     assert profile["nickname"] == "Ali"
+
+
+def test_new_users_receive_sequential_nine_digit_internal_ids(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'nine-digit-ids.db'}")
+    database.migrate()
+    repository = Repository(database)
+
+    repository.ensure_user(42, "ali", "Ali")
+    repository.ensure_user(84, "vali", "Vali")
+
+    assert repository.get_user_profile(42)["id"] == 100_000_000
+    assert repository.get_user_profile(84)["id"] == 100_000_001
+
+
+def test_internal_user_id_rejects_values_outside_nine_digits(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'id-range.db'}")
+    database.migrate()
+    repository = Repository(database)
+    repository.ensure_user(42, "ali", "Ali")
+
+    with database.connect() as connection, pytest.raises(sqlite3.IntegrityError):
+        connection.execute("UPDATE users SET id = 42 WHERE telegram_id = 42")
+
+
+def test_database_migration_reassigns_legacy_internal_ids(tmp_path) -> None:
+    database = Database(f"sqlite:///{tmp_path / 'legacy-ids.db'}")
+    with database.connect() as connection:
+        migration = (
+            Path(__file__).resolve().parent.parent
+            / "migrations"
+            / "0001_init.sql"
+        )
+        connection.executescript(migration.read_text(encoding="utf-8"))
+        connection.execute("ALTER TABLE users ADD COLUMN id INTEGER")
+        connection.executemany(
+            "INSERT INTO users (telegram_id, id) VALUES (?, ?)",
+            [(42, 1), (84, 2)],
+        )
+
+    database.migrate()
+    repository = Repository(database)
+
+    assert repository.get_user_profile(42)["id"] == 100_000_000
+    assert repository.get_user_profile(84)["id"] == 100_000_001
 
 
 def test_payment_duplicate_is_credited_once(tmp_path) -> None:

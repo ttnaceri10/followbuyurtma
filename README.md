@@ -99,7 +99,7 @@ OAuth orqali kirishda `state`, `nonce` va PKCE ishlatiladi; ID token imzosi, man
 
 5 xonali kod 10 daqiqa amal qiladi, 5 marta xato urinishdan keyin bekor bo‘ladi. Bir Telegram ID uchun kodni 60 soniyada bir marta va soatiga 3 martagacha, bitta IP manzildan esa soatiga 10 martagacha so‘rash mumkin. Kod yuborilganda bot Follow Buyurtma ID, Telegram ID va tasdiqlash kodini uchta alohida xabarda yuboradi. Web sessiya 24 soat amal qiladi.
 
-`migrations/0030_distinct_internal_user_ids.sql` foydalanuvchining ichki ID raqamini Telegram ID’dan ajratib qayta raqamlaydi; `0031_marketplace_target_types.sql` buyurtma maqsadi va tekshiruv URL’i ustunlarini qo‘shadi. Worker’ni yangilashdan oldin ikkala D1 migratsiyasini masofadan qo‘llang.
+Follow Buyurtma ichki ID raqami Telegram ID’dan alohida va doim 9 xonali bo‘ladi: mavjud userlar migratsiyada qayta raqamlanadi, yangi userlar esa 100000000 dan boshlab ketma-ket ID oladi. `migrations/0032_nine_digit_internal_user_ids.sql` D1’dagi mavjud ID’larni yangilaydi va 9 xonali diapazonni himoyalaydi; Worker’ni deploy qilishdan oldin D1 migratsiyasini qo‘llang.
 
 ## API himoyasi
 

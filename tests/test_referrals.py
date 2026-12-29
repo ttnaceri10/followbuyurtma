@@ -69,6 +69,7 @@ def test_internal_user_id_migration_separates_it_from_telegram_id() -> None:
     ).fetchall()
     assert len(identities) == 2
     assert all(user_id != telegram_id for user_id, telegram_id in identities)
+    assert all(100_000_000 <= user_id <= 999_999_999 for user_id, _ in identities)
     assert len({user_id for user_id, _ in identities}) == 2
 
 
