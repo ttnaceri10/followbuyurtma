@@ -42,6 +42,7 @@ const tabTitles = {
   "api-keys": "UPcoin API kalitlari",
   settings: "Sozlamalar",
   spinner: "Spinner",
+  missions: "Missiyalar",
   topup: "UPcoin sotib olish",
   admin: "Admin Panel",
 };
@@ -60,6 +61,7 @@ let subscribedOrders = [];
 let contests = [];
 let events = [];
 let games = [];
+let missions = [];
 let globalSubscriptions = [];
 let subscriptionsConfirmedFor = "";
 let subscriptionMessage = "";
@@ -89,6 +91,8 @@ let adminUserLastSeenVisible = false;
 let adminUserLastSeenFormat = "relative";
 let adminPromoCodes = [];
 let adminGames = [];
+let adminMissions = [];
+let adminMissionPromoCodes = [];
 let adminAnnouncementRoles = [];
 let adminSubscriptions = null;
 let adminRoles = null;
@@ -257,14 +261,78 @@ function renderHome() {
       <h2 class="section-title">O‘yin va testlar</h2>
       ${renderGames()}
     </section>
+    <section class="home-missions">
+      <div class="section-heading-row">
+        <h2 class="section-title">Missiyalar</h2>
+        <button class="text-button" type="button" data-navigate="missions">Barchasi</button>
+      </div>
+      ${renderMissionCards(missions.slice(0, 3))}
+    </section>
     <section class="quick-card">
       <h2 class="section-title">Tezkor amallar</h2>
       <p class="form-hint">Jami ${allOrders.length} ta buyurtma · ${completed} tasi yakunlangan</p>
       <button class="primary-button" type="button" data-navigate="create">＋ Buyurtma berish</button>
     </section>
     <h2 class="section-title">So‘nggi buyurtmalar</h2>
-    ${renderOrderList(allOrders.slice(0, 3), "Hozircha buyurtmalar yo‘q")}
+    ${renderOrderList(allOrders.slice(0, 3), "Hozircha buyurtmalar yo‘q", "", true)}
+    <button class="secondary-button" type="button" data-navigate="orders">Buyurtmalarni boshqarish</button>
     ${renderFooter()}
+  `;
+}
+
+const missionEventLabels = {
+  order_subscribers: "Buyurtmangizda obunachi yig‘ing",
+  verified_subscriptions: "Buyurtma kanallariga obuna bo‘ling",
+  upcoin_purchases: "UPcoin xarid qiling",
+};
+
+function missionRewardLabel(mission) {
+  if (mission.reward_type === "upcoins") return `${Number(mission.reward_upcoins)} UPcoin`;
+  if (mission.reward_type === "promo") return "Promokod";
+  return "Spinner aylanishi";
+}
+
+function renderMissionCards(items) {
+  if (!items.length) return `<div class="empty">Hozircha faol missiya yo‘q.</div>`;
+  return `<div class="mission-list">${items.map(mission => {
+    const progress = Math.min(Number(mission.progress_count || 0), Number(mission.target_count));
+    const percent = Math.min(100, Math.round(progress * 100 / Number(mission.target_count)));
+    const completed = Boolean(mission.completed_at);
+    const claimed = Boolean(mission.claimed_at);
+    return `
+      <article class="mission-card">
+        <div class="mission-card-heading">
+          <div><h3>${escapeHtml(mission.title)}</h3>
+            <p>${escapeHtml(mission.description || missionEventLabels[mission.event_type] || "")}</p>
+          </div>
+          <span class="mission-reward">${escapeHtml(missionRewardLabel(mission))}</span>
+        </div>
+        <div class="mission-progress-copy"><span>${escapeHtml(missionEventLabels[mission.event_type] || "Hodisa")}</span>
+          <strong>${progress} / ${Number(mission.target_count)}</strong></div>
+        <div class="progress mission-progress"><i style="width:${percent}%"></i></div>
+        ${completed && !claimed
+          ? `<button class="primary-button" type="button" data-claim-mission="${escapeHtml(mission.id)}">Mukofotni olish</button>`
+          : claimed
+            ? `<div class="mission-claimed">${mission.reward_code
+              ? `Mukofot kodi: <code>${escapeHtml(mission.reward_code)}</code>`
+              : "Mukofot olindi"}</div>`
+            : ""}
+        <div class="form-message" aria-live="polite"></div>
+      </article>
+    `;
+  }).join("")}</div>`;
+}
+
+function renderMissionsPage() {
+  return `
+    <section class="admin-page mission-page">
+      <button class="admin-back" type="button" data-navigate="home">← Asosiy sahifa</button>
+      <section class="hero"><h2>Missiyalar</h2>
+        <p>Hodisalarni bajaring, progressni kuzating va mukofotlaringizni oling.</p>
+      </section>
+      ${renderMissionCards(missions)}
+      ${renderFooter()}
+    </section>
   `;
 }
 
@@ -402,7 +470,7 @@ function renderGlobalSubscriptions(includeOptional) {
   `;
 }
 
-function renderOrderList(orders, emptyMessage, filter = "") {
+function renderOrderList(orders, emptyMessage, filter = "", compact = false) {
   const needle = filter.trim().toLowerCase();
   const visible = orders.filter(order =>
     `${order.public_id} ${statusNames[order.status] || order.status}`.toLowerCase().includes(needle)
@@ -411,6 +479,23 @@ function renderOrderList(orders, emptyMessage, filter = "") {
 
   return `<div class="orders">${visible.map(order => {
     const percentage = Math.max(0, Math.min(100, Number(order.percentage) || 0));
+    if (compact) {
+      return `
+        <article class="order compact-order">
+          <div class="order-head">
+            <div class="order-title">
+              <strong>${escapeHtml(order.public_id)}</strong>
+              <span>${escapeHtml(statusNames[order.status] || order.status)}</span>
+            </div>
+            <div class="progress"><i style="width:${percentage}%"></i></div>
+            <div class="order-meta">
+              <span>Jarayon: ${Number(order.completed_subscribers)} / ${Number(order.total_subscribers)}</span>
+              <span>${percentage}%</span>
+            </div>
+          </div>
+        </article>
+      `;
+    }
     return `
       <article class="order" data-order-id="${Number(order.id)}">
         <button class="order-head" type="button" data-order-open aria-expanded="false">
@@ -971,18 +1056,20 @@ function renderSpinner() {
   return `
     <section class="spinner-page">
       <section class="spinner-hero">
-        <span class="admin-kicker">FOLLOW BUYURTMA · SPINNER</span>
-        <h2>Omadli aylanish</h2>
-        <p>Har bir aylanish tasodifiy mukofot beradi.</p>
+        <span class="spinner-kicker">✦ FOLLOW BUYURTMA · SPINNER ✦</span>
+        <h2>Omad g‘ildiragi</h2>
+        <p>G‘ildirakni aylantiring va mukofotingizni qo‘lga kiriting.</p>
       </section>
       <div class="spinner-wheel" aria-label="Mukofot spinneri">
         <div class="spinner-wheel-inner">
-          <span>UPcoin</span><span>PROMO</span><span>KEYIN</span>
+          <span class="spinner-wheel-core-mark">✦</span>
+          <strong>SPIN</strong>
+          <span class="spinner-wheel-core-caption">OMAD</span>
         </div>
         <div class="spinner-pointer" aria-hidden="true"></div>
       </div>
       <button class="primary-button spinner-spin-button" type="button" ${spinnerTicket ? "" : "disabled"}>
-        Spinnerni aylantirish
+        <span aria-hidden="true">✦</span> AYLANTIRISH
       </button>
       <div class="spinner-result" aria-live="polite"></div>
     </section>
@@ -1110,6 +1197,7 @@ function adminSectionNav(active) {
   const canManageEvents = can("events.manage");
   const canManagePromocodes = can("promocodes.manage");
   const canManageGames = can("games.manage");
+  const canManageMissions = can("missions.manage");
   const canManageAnnouncements = can("announcements.manage");
   const canManageRewards = can("rewards.manage");
   const canManagePremium = can("premium.manage");
@@ -1164,6 +1252,7 @@ function adminSectionNav(active) {
           ${item("contests", "♢", "Konkurslar", canManageContests)}
           ${item("promocodes", "⌁", "Promokodlar", canManagePromocodes)}
           ${item("games", "✓", "O‘yinlar", canManageGames)}
+          ${item("missions", "✦", "Missiyalar", canManageMissions)}
           ${item("spinners", "◉", "Spinner", can("spinners.manage"))}
           ${item("announcements", "↗", "E’lon", canManageAnnouncements)}
         </div>
@@ -1587,7 +1676,7 @@ function renderAdminSpinners() {
               </select>
             </label>
             <label class="field spinner-upcoins-field"><span>UPcoin miqdori</span><input name="upcoins" type="number" min="1" step="1" value="10"></label>
-            <label class="field spinner-promo-field"><span>Promokod ID</span><input name="promo_code_id" maxlength="36" placeholder="Promokod ichki ID si"></label>
+            <label class="field spinner-promo-field"><span>Promokod yoki ID</span><input name="promo_code_id" maxlength="36" placeholder="Masalan, YOUGOT300UPCOINPACK" autocomplete="off"></label>
             <label class="field spinner-promo-field">
               <span>Promokod kimga beriladi</span>
               <select name="promo_mode">
@@ -1644,6 +1733,94 @@ function renderAdminGames() {
         ${renderQuizForm()}
       </details>
       ${cards || `<div class="empty">Hozircha test yaratilmagan.</div>`}
+    </section>
+  `;
+}
+
+function renderMissionAdminForm(mission = null) {
+  const id = mission?.id || "";
+  const rewardType = mission?.reward_type || "upcoins";
+  return `
+    <form class="mission-admin-form form-card" ${id ? `data-mission-id="${escapeHtml(id)}"` : ""}>
+      <label class="field"><span>Missiya nomi</span>
+        <input name="title" maxlength="100" value="${escapeHtml(mission?.title || "")}" required>
+      </label>
+      <label class="field"><span>Tavsif (ixtiyoriy)</span>
+        <textarea name="description" rows="2" maxlength="500">${escapeHtml(mission?.description || "")}</textarea>
+      </label>
+      <label class="field"><span>Bajariladigan hodisa</span>
+        <select name="event_type">
+          <option value="order_subscribers" ${mission?.event_type === "order_subscribers" ? "selected" : ""}>Buyurtmamda obunachi yig‘ish</option>
+          <option value="verified_subscriptions" ${mission?.event_type === "verified_subscriptions" ? "selected" : ""}>Buyurtma kanallariga obuna bo‘lish</option>
+          <option value="upcoin_purchases" ${mission?.event_type === "upcoin_purchases" ? "selected" : ""}>UPcoin xarid qilish</option>
+        </select>
+      </label>
+      <label class="field"><span>Necha marta bajarish kerak</span>
+        <input name="target_count" type="number" min="1" max="1000000" step="1" value="${Number(mission?.target_count || 1)}" required>
+      </label>
+      <label class="field"><span>Mukofot turi</span>
+        <select name="reward_type">
+          <option value="upcoins" ${rewardType === "upcoins" ? "selected" : ""}>UPcoin</option>
+          <option value="spinner" ${rewardType === "spinner" ? "selected" : ""}>Spinner aylantirish</option>
+          <option value="promo" ${rewardType === "promo" ? "selected" : ""}>Promokod</option>
+        </select>
+      </label>
+      <label class="field mission-reward-upcoins" ${rewardType === "upcoins" ? "" : "hidden"}>
+        <span>UPcoin miqdori</span>
+        <input name="reward_upcoins" type="number" min="1" max="1000000000" step="1" value="${Number(mission?.reward_upcoins || 10)}">
+      </label>
+      <label class="field mission-reward-promo" ${rewardType === "promo" ? "" : "hidden"}>
+        <span>Mukofot promokodi</span>
+        <select name="reward_promo_code_id">
+          <option value="">Promokodni tanlang</option>
+          ${adminMissionPromoCodes.map(promo => `
+            <option value="${escapeHtml(promo.id)}" ${mission?.reward_promo_code_id === promo.id ? "selected" : ""}>
+              ${escapeHtml(promo.code)}
+            </option>
+          `).join("")}
+        </select>
+      </label>
+      <div class="date-fields">
+        <label class="field"><span>Boshlanishi (ixtiyoriy)</span>
+          <input name="starts_at" type="datetime-local" value="${localDateTime(mission?.starts_at)}">
+        </label>
+        <label class="field"><span>Tugashi (ixtiyoriy)</span>
+          <input name="ends_at" type="datetime-local" value="${localDateTime(mission?.ends_at)}">
+        </label>
+      </div>
+      <label class="field"><span>Holati</span>
+        <select name="status">
+          <option value="active" ${mission?.status !== "paused" ? "selected" : ""}>Faol</option>
+          <option value="paused" ${mission?.status === "paused" ? "selected" : ""}>To‘xtatilgan</option>
+        </select>
+      </label>
+      <div class="form-actions">
+        <button class="primary-button" type="submit">${id ? "Saqlash" : "Missiya yaratish"}</button>
+        ${id ? `<button class="secondary-button danger-button" type="button" data-pause-mission="${escapeHtml(id)}">Missiyani to‘xtatish</button>` : ""}
+      </div>
+      <div class="form-message" aria-live="polite"></div>
+    </form>
+  `;
+}
+
+function renderAdminMissions() {
+  return `
+    <section class="admin-page">
+      <button class="admin-back" type="button" data-navigate="profile">← Profilga qaytish</button>
+      ${adminSectionNav("missions")}
+      ${adminPageHeader("Missiyalar", "Hodisa, takrorlar soni va UPcoin, Spinner yoki promokod mukofotini belgilang.")}
+      <details class="admin-editor admin-create">
+        <summary>＋ Yangi missiya</summary>
+        ${renderMissionAdminForm()}
+      </details>
+      ${adminMissions.map(mission => `
+        <details class="admin-editor">
+          <summary>${escapeHtml(mission.title)}
+            <span>${mission.status === "active" ? "Faol" : "To‘xtatilgan"} · ${escapeHtml(missionRewardLabel(mission))}</span>
+          </summary>
+          ${renderMissionAdminForm(mission)}
+        </details>
+      `).join("") || `<div class="empty">Missiyalar yaratilmagan.</div>`}
     </section>
   `;
 }
@@ -2509,6 +2686,7 @@ function renderAdminPanel() {
   if (adminSection === "events") return renderAdminEvents();
   if (adminSection === "promocodes") return renderAdminPromocodes();
   if (adminSection === "games") return renderAdminGames();
+  if (adminSection === "missions") return renderAdminMissions();
   if (adminSection === "spinners") return renderAdminSpinners();
   if (adminSection === "announcements") return renderAdminAnnouncements();
   if (adminSection === "rewards") return renderAdminRewards();
@@ -2798,6 +2976,7 @@ function render() {
   if (activeTab === "campaigns") page.innerHTML = `${subscriptionPrompt}${renderRegistrationCampaigns()}`;
   if (activeTab === "settings") page.innerHTML = renderSettings();
   if (activeTab === "spinner") page.innerHTML = renderSpinner();
+  if (activeTab === "missions") page.innerHTML = `${subscriptionPrompt}${renderMissionsPage()}`;
   if (activeTab === "topup") page.innerHTML = `${subscriptionPrompt}${renderTopup()}`;
   if (activeTab === "admin") page.innerHTML = renderAdminPanel();
 
@@ -2817,6 +2996,7 @@ function render() {
   }
   bindTabActions();
   bindSpinner();
+  bindMissionClaims();
   bindOrderDetails();
   bindSearch();
   bindOrderViewSwitch();
@@ -2842,6 +3022,7 @@ function render() {
   bindRoleForms();
   bindSubscriptionForms();
   bindAdminAiForms();
+  bindMissionAdminForms();
 }
 
 function bindSpinner() {
@@ -2879,6 +3060,36 @@ function bindSpinner() {
       result.className = "spinner-result error";
       button.disabled = false;
     }
+  });
+}
+
+function bindMissionClaims() {
+  page.querySelectorAll("[data-claim-mission]").forEach(button => {
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      const card = button.closest(".mission-card");
+      const message = card?.querySelector(".form-message");
+      try {
+        const result = await api(
+          `/api/me/missions/${encodeURIComponent(button.dataset.claimMission)}/claim`,
+          { method: "POST", body: "{}" },
+        );
+        if (result.spinner_ticket) spinnerTicket = result.spinner_ticket;
+        await loadData();
+        if (result.spinner_ticket) {
+          activeTab = "spinner";
+        } else if (result.reward_type === "upcoins") {
+          notice = `${Number(result.reward_upcoins)} UPcoin missiya mukofoti sifatida balansga qo‘shildi.`;
+        }
+        render();
+      } catch (error) {
+        if (message) {
+          message.textContent = error.message;
+          message.className = "form-message error";
+        }
+        button.disabled = false;
+      }
+    });
   });
 }
 
@@ -3097,6 +3308,10 @@ async function openAdminSection(section) {
       adminPromoCodes = (await api("/api/admin/me/promocodes")).promocodes;
     } else if (section === "games") {
       adminGames = (await api("/api/admin/me/games")).games;
+    } else if (section === "missions") {
+      const result = await api("/api/admin/me/missions");
+      adminMissions = result.missions;
+      adminMissionPromoCodes = result.promocodes;
     } else if (section === "spinners") {
       adminSpinners = await api("/api/admin/me/spinners");
     } else if (section === "announcements") {
@@ -4740,6 +4955,79 @@ function bindRegistrationCampaignForms() {
   });
 }
 
+function bindMissionAdminForms() {
+  page.querySelectorAll(".mission-admin-form").forEach(form => {
+    const rewardType = form.elements.reward_type;
+    const upcoinsField = form.querySelector(".mission-reward-upcoins");
+    const promoField = form.querySelector(".mission-reward-promo");
+    const syncRewardFields = () => {
+      const needsUpcoins = rewardType.value === "upcoins";
+      const needsPromo = rewardType.value === "promo";
+      upcoinsField.hidden = !needsUpcoins;
+      promoField.hidden = !needsPromo;
+      form.elements.reward_upcoins.required = needsUpcoins;
+      form.elements.reward_promo_code_id.required = needsPromo;
+    };
+    rewardType.addEventListener("change", syncRewardFields);
+    syncRewardFields();
+
+    form.addEventListener("submit", async event => {
+      event.preventDefault();
+      const data = new FormData(form);
+      const message = form.querySelector(".form-message");
+      const missionId = form.dataset.missionId;
+      try {
+        await api(missionId
+          ? `/api/admin/me/missions/${encodeURIComponent(missionId)}`
+          : "/api/admin/me/missions", {
+          method: missionId ? "PUT" : "POST",
+          body: JSON.stringify({
+            title: data.get("title"),
+            description: data.get("description"),
+            event_type: data.get("event_type"),
+            target_count: Number(data.get("target_count")),
+            reward_type: data.get("reward_type"),
+            reward_upcoins: Number(data.get("reward_upcoins") || 0),
+            reward_promo_code_id: data.get("reward_promo_code_id") || null,
+            starts_at: data.get("starts_at")
+              ? new Date(data.get("starts_at")).toISOString()
+              : null,
+            ends_at: data.get("ends_at")
+              ? new Date(data.get("ends_at")).toISOString()
+              : null,
+            status: data.get("status"),
+          }),
+        });
+        notice = missionId ? "Missiya yangilandi." : "Missiya yaratildi.";
+        await openAdminSection("missions");
+      } catch (error) {
+        message.textContent = error.message;
+        message.className = "form-message error";
+      }
+    });
+  });
+  page.querySelectorAll("[data-pause-mission]").forEach(button => {
+    button.addEventListener("click", async () => {
+      if (!await confirmDelete("Missiya to‘xtatilsinmi? Progress saqlanib qoladi.")) return;
+      button.disabled = true;
+      try {
+        await api(`/api/admin/me/missions/${encodeURIComponent(button.dataset.pauseMission)}`, {
+          method: "DELETE",
+        });
+        notice = "Missiya to‘xtatildi.";
+        await openAdminSection("missions");
+      } catch (error) {
+        const message = button.closest("form")?.querySelector(".form-message");
+        if (message) {
+          message.textContent = error.message;
+          message.className = "form-message error";
+        }
+        button.disabled = false;
+      }
+    });
+  });
+}
+
 function bindQuizForms() {
   page.querySelectorAll(".quiz-play-form").forEach(form => {
     form.addEventListener("submit", async event => {
@@ -5656,6 +5944,7 @@ async function loadData() {
     leaderboardResult,
     promoResult,
     gameResult,
+    missionResult,
     topupResult,
     premiumResult,
   ] = await Promise.all([
@@ -5669,6 +5958,7 @@ async function loadData() {
     api("/api/me/leaderboards"),
     api("/api/me/promocodes"),
     api("/api/me/games"),
+    api("/api/me/missions"),
     api("/api/me/upcoin-options"),
     api("/api/me/premium"),
   ]);
@@ -5691,6 +5981,7 @@ async function loadData() {
   leaderboardData = leaderboardResult;
   promoData = promoResult;
   games = gameResult.games;
+  missions = missionResult.missions;
   topupOptions = topupResult;
   premiumData = premiumResult;
 }

@@ -188,6 +188,9 @@ test("UPcoin payment requests can be approved or rejected from the admin panel",
           if (/SELECT telegram_id, currency, upcoins FROM upcoin_payment_requests/.test(query)) {
             return { telegram_id: 456, currency: "UZS", upcoins: 100 };
           }
+          if (/SELECT telegram_id FROM upcoin_payment_requests/.test(query)) {
+            return { telegram_id: 456 };
+          }
           return originalFirst();
         };
         return base;

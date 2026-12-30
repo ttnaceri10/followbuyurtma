@@ -549,6 +549,7 @@ const CRUD_PERMISSION_RESOURCES = [
   "events",
   "promocodes",
   "games",
+  "missions",
   "announcements",
   "rewards",
   "premium",
@@ -566,6 +567,7 @@ const LEGACY_ROLE_PERMISSIONS = [
   "events.manage",
   "promocodes.manage",
   "games.manage",
+  "missions.manage",
   "announcements.manage",
   "rewards.manage",
   "premium.manage",
@@ -1164,6 +1166,16 @@ async function decideUpcoinRequest(db, requestId, decision, adminId) {
     ).bind(requestId).first();
   }
 
+  const paymentRequest = await db.prepare(
+    "SELECT telegram_id FROM upcoin_payment_requests WHERE id = ? AND status = 'pending'",
+  ).bind(requestId).first();
+  if (!paymentRequest) return null;
+  const missionStatements = await buildMissionEventStatements(
+    db,
+    "upcoin_purchases",
+    `manual_topup:${requestId}`,
+    [paymentRequest.telegram_id],
+  );
   const results = await db.batch([
     db.prepare(`
       UPDATE upcoin_payment_requests
@@ -1188,6 +1200,7 @@ async function decideUpcoinRequest(db, requestId, decision, adminId) {
       SELECT telegram_id, upcoins, 'manual_topup', id
       FROM upcoin_payment_requests WHERE id = ? AND changes() = 1
     `).bind(requestId),
+    ...missionStatements,
   ]);
   if (results[0].meta.changes !== 1) return null;
   if (results[1].meta.changes !== 1 || results[2].meta.changes !== 1) {
@@ -1323,6 +1336,58 @@ async function hashSpinnerToken(token) {
   return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
+async function buildMissionEventStatements(db, eventType, eventReference, telegramIds) {
+  const now = new Date().toISOString();
+  const statements = [];
+  for (const telegramId of new Set(telegramIds)) {
+    const missions = await db.prepare(`
+      SELECT missions.id, missions.target_count
+      FROM missions
+      LEFT JOIN mission_progress
+        ON mission_progress.mission_id=missions.id
+       AND mission_progress.telegram_id=?
+      WHERE missions.event_type=? AND missions.status='active'
+        AND (missions.starts_at IS NULL OR missions.starts_at<=?)
+        AND (missions.ends_at IS NULL OR missions.ends_at>?)
+        AND mission_progress.completed_at IS NULL
+      ORDER BY missions.id
+    `).bind(telegramId, eventType, now, now).all();
+    for (const mission of missions.results) {
+      statements.push(db.prepare(`
+        INSERT OR IGNORE INTO mission_events
+          (mission_id, telegram_id, event_reference, quantity)
+        SELECT ?, ?, ?, 1 WHERE changes()=1
+      `).bind(mission.id, telegramId, eventReference));
+      statements.push(db.prepare(`
+        INSERT INTO mission_progress
+          (mission_id, telegram_id, progress_count, completed_at)
+        SELECT ?, ?, MIN(1, target_count),
+               CASE WHEN target_count <= 1 THEN ? ELSE NULL END
+        FROM missions
+        WHERE id=? AND changes()=1
+          AND NOT EXISTS (
+            SELECT 1 FROM mission_progress
+            WHERE mission_id=? AND telegram_id=? AND completed_at IS NOT NULL
+          )
+        ON CONFLICT(mission_id, telegram_id) DO UPDATE SET
+          progress_count=MIN(
+            (SELECT target_count FROM missions WHERE id=excluded.mission_id),
+            mission_progress.progress_count + excluded.progress_count
+          ),
+          completed_at=CASE
+            WHEN mission_progress.progress_count + excluded.progress_count >=
+              (SELECT target_count FROM missions WHERE id=excluded.mission_id)
+            THEN COALESCE(mission_progress.completed_at, ?)
+            ELSE NULL
+          END
+      `).bind(
+        mission.id, telegramId, now, mission.id, mission.id, telegramId, now,
+      ));
+    }
+  }
+  return statements;
+}
+
 function randomInternalUserId() {
   const range = 900_000_000;
   const ceiling = Math.floor(0x1_0000_0000 / range) * range;
@@ -1398,7 +1463,7 @@ async function issueAutomaticSpinner(db, env, telegramId, source) {
       inline_keyboard: [[{
         text: "Spinnerni aylantirish",
         web_app: {
-          url: `https://follow-buyurtma.updateinc.workers.dev/miniapp/?spinner_ticket=${encodeURIComponent(token)}#spinner`,
+          url: `https://follow-buyurtma.updateinc.workers.dev/miniapp/?spinner_ticket=${encodeURIComponent(token)}&v=20261230-missions#spinner`,
         },
       }]],
     },
@@ -1453,13 +1518,14 @@ const ADMIN_AI_TOOL = {
 export const ADMIN_AI_SYSTEM_PROMPT = [
   "You are the FollowBuyurtma administrative assistant. Respond in the user's language, usually Uzbek.",
   "Use admin_api_request only for tasks within /api/admin/me/. Existing APIs enforce authorization.",
-  "Known read routes: GET /overview, /orders, /payments, /upcoin-requests, /upcoin-prices, /payment-cards, /users, /announcements/roles, /rewards, /premium-plans, /contests, /events, /games, /promocodes, /subscriptions, and /roles.",
-  "Known write routes: PUT /upcoin-prices and /rewards; POST /payment-cards, /users, /announcements, /discount-campaigns, /premium-plans, /contests, /events, /games, /promocodes, /subscriptions, and /roles.",
+  "Known read routes: GET /overview, /orders, /payments, /upcoin-requests, /upcoin-prices, /payment-cards, /users, /announcements/roles, /rewards, /premium-plans, /contests, /events, /games, /missions, /promocodes, /subscriptions, and /roles.",
+  "Known write routes: PUT /upcoin-prices and /rewards; POST /payment-cards, /users, /announcements, /discount-campaigns, /premium-plans, /contests, /events, /games, /missions, /promocodes, /subscriptions, and /roles.",
   "Spinner writes use GET /api/admin/me/spinners, PUT /api/admin/me/spinners/settings, POST /api/admin/me/spinners/rewards, PUT/DELETE /api/admin/me/spinners/rewards/{uuid}, and POST /api/admin/me/spinners/issue.",
   "For game creation use POST /api/admin/me/games with body: {title, question, game_type ('quiz' or 'true_false'), choices ([{text,image_data}]), correct_choice_index, reward_upcoins, status}. For true_false, choices must be [{text:'To‘g‘ri',image_data:null},{text:'Noto‘g‘ri',image_data:null}] and correct_choice_index must be 0 or 1.",
+  "Create missions with POST /api/admin/me/missions and body {title, description, event_type ('order_subscribers', 'verified_subscriptions', or 'upcoin_purchases'), target_count, reward_type ('spinner', 'upcoins', or 'promo'), reward_upcoins, reward_promo_code_id, starts_at, ends_at, status}. order_subscribers counts verified members on the user's own orders; verified_subscriptions counts each successful order subscription by the user; upcoin_purchases counts each settled Stars or manual top-up. Read GET /api/admin/me/promocodes first to use an active promo code ID. Update with PUT /api/admin/me/missions/{uuid}; pause by setting status='paused'.",
   "For promocode creation use POST /api/admin/me/promocodes with body: {code, reward_type ('upcoins', 'discount_percent', or 'gift'), reward_value, gift_description, max_uses, expires_at, status}. reward_type='upcoins' uses UPcoin; reward_type='discount_percent' uses reward_value as percent; gift uses gift_description.",
   "For any create/update/delete action, include complete required fields, never invent IDs or credentials, and let the confirmation preview be the final gate.",
-  "Existing ID-based actions include users/{telegram_id} (PUT), users/{telegram_id}/upcoins and /upcoins/deduct (POST), admins/{telegram_id}/role (PUT), payment-cards/{id} (POST), upcoin-requests/{uuid} (POST), orders/{id}/progress and /cancel (POST), payments/{charge_id}/refund (POST), discount-campaigns/{uuid}/stop (POST), premium-plans/{uuid} (PUT), premium-requests/{uuid}/decision (POST), contests/{uuid} and /finish (PUT/POST), and events, games, promocodes, subscriptions/{id} item routes (their existing PUT/POST/DELETE methods).",
+  "Existing ID-based actions include users/{telegram_id} (PUT), users/{telegram_id}/upcoins and /upcoins/deduct (POST), admins/{telegram_id}/role (PUT), payment-cards/{id} (POST), upcoin-requests/{uuid} (POST), orders/{id}/progress and /cancel (POST), payments/{charge_id}/refund (POST), discount-campaigns/{uuid}/stop (POST), premium-plans/{uuid} (PUT), premium-requests/{uuid}/decision (POST), contests/{uuid} and /finish (PUT/POST), and events, games, missions, promocodes, subscriptions/{id} item routes (their existing PUT/POST/DELETE methods).",
   "For ambiguous route details or required fields, first read the relevant list/detail endpoint or ask the user; never guess destructive targets.",
   "GET requests can read data. Every other method is only a proposed action; the server will show a preview and require explicit human confirmation.",
   "Never claim a proposed action is complete before a confirmed execution result is returned.",
@@ -2125,6 +2191,64 @@ export function parsePromoInput(body) {
   };
 }
 
+const MISSION_EVENT_TYPES = [
+  "order_subscribers",
+  "verified_subscriptions",
+  "upcoin_purchases",
+];
+const MISSION_REWARD_TYPES = ["spinner", "upcoins", "promo"];
+
+export function parseMissionInput(body) {
+  const title = typeof body?.title === "string" ? body.title.trim() : "";
+  const description = typeof body?.description === "string" ? body.description.trim() : "";
+  const eventType = body?.event_type;
+  const targetCount = Number(body?.target_count);
+  const rewardType = body?.reward_type;
+  const rewardUpcoins = Number(body?.reward_upcoins || 0);
+  const rewardPromoCodeId = typeof body?.reward_promo_code_id === "string"
+    ? body.reward_promo_code_id.trim()
+    : "";
+  const status = body?.status || "active";
+  const startsAtValue = typeof body?.starts_at === "string" ? body.starts_at.trim() : "";
+  const endsAtValue = typeof body?.ends_at === "string" ? body.ends_at.trim() : "";
+  const startsAtDate = startsAtValue ? new Date(startsAtValue) : null;
+  const endsAtDate = endsAtValue ? new Date(endsAtValue) : null;
+
+  if (!title || title.length > 100 || description.length > 500) {
+    throw authError("Missiya nomi yoki tavsifi noto'g'ri", 400);
+  }
+  if (!MISSION_EVENT_TYPES.includes(eventType) ||
+      !Number.isSafeInteger(targetCount) || targetCount < 1 || targetCount > 1_000_000) {
+    throw authError("Missiya hodisasi yoki takrorlar soni noto'g'ri", 400);
+  }
+  if (!MISSION_REWARD_TYPES.includes(rewardType) ||
+      (rewardType === "upcoins" &&
+        (!Number.isSafeInteger(rewardUpcoins) || rewardUpcoins < 1 || rewardUpcoins > 1_000_000_000)) ||
+      (rewardType === "promo" && !/^[0-9a-f-]{36}$/i.test(rewardPromoCodeId))) {
+    throw authError("Missiya mukofoti noto'g'ri", 400);
+  }
+  if (!["active", "paused"].includes(status)) {
+    throw authError("Missiya holati noto'g'ri", 400);
+  }
+  if ((startsAtDate && !Number.isFinite(startsAtDate.getTime())) ||
+      (endsAtDate && !Number.isFinite(endsAtDate.getTime())) ||
+      (startsAtDate && endsAtDate && startsAtDate >= endsAtDate)) {
+    throw authError("Missiya muddati noto'g'ri", 400);
+  }
+  return {
+    title,
+    description,
+    eventType,
+    targetCount,
+    rewardType,
+    rewardUpcoins: rewardType === "upcoins" ? rewardUpcoins : 0,
+    rewardPromoCodeId: rewardType === "promo" ? rewardPromoCodeId : null,
+    status,
+    startsAt: startsAtDate ? startsAtDate.toISOString() : null,
+    endsAt: endsAtDate ? endsAtDate.toISOString() : null,
+  };
+}
+
 export function parseQuizInput(body) {
   const title = typeof body.title === "string" ? body.title.trim() : "";
   const question = typeof body.question === "string" ? body.question.trim() : "";
@@ -2462,6 +2586,20 @@ async function verifyOrderSubscription(db, env, orderId, user) {
   const now = new Date().toISOString();
   const name = [user.first_name, user.last_name].filter(Boolean).join(" ") ||
     user.username || String(user.id);
+  const missionStatements = [
+    ...await buildMissionEventStatements(
+      db,
+      "order_subscribers",
+      `order_subscription:${order.id}:${user.id}`,
+      [order.telegram_id],
+    ),
+    ...await buildMissionEventStatements(
+      db,
+      "verified_subscriptions",
+      `order_subscription:${order.id}:${user.id}`,
+      [user.id],
+    ),
+  ];
   const results = await db.batch([
     db.prepare(`
       INSERT OR IGNORE INTO order_subscribers
@@ -2510,6 +2648,7 @@ async function verifyOrderSubscription(db, env, orderId, user) {
       order.per_subscriber_upcoins,
       `order_reward:${order.id}:${user.id}`,
     ),
+    ...missionStatements,
   ]);
   if (
     results[0].meta.changes !== 1 ||
@@ -6120,6 +6259,167 @@ async function handleRequest(request, env) {
     }
   }
 
+  if (path === "/api/me/missions" && request.method === "GET") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    const now = new Date().toISOString();
+    try {
+      const result = await db.prepare(`
+        SELECT missions.id, missions.title, missions.description, missions.event_type,
+               missions.target_count, missions.reward_type, missions.reward_upcoins,
+               missions.starts_at, missions.ends_at,
+               COALESCE(mission_progress.progress_count, 0) AS progress_count,
+               mission_progress.completed_at, mission_progress.claimed_at,
+               mission_progress.reward_code
+        FROM missions
+        LEFT JOIN mission_progress
+          ON mission_progress.mission_id=missions.id
+         AND mission_progress.telegram_id=?
+        WHERE (
+          missions.status='active'
+          AND (missions.starts_at IS NULL OR missions.starts_at<=?)
+          AND (missions.ends_at IS NULL OR missions.ends_at>?)
+        ) OR mission_progress.claimed_at IS NOT NULL
+          OR (mission_progress.completed_at IS NOT NULL
+            AND mission_progress.claimed_at IS NULL)
+        ORDER BY missions.created_at DESC
+      `).bind(user.id, now, now).all();
+      return json({ missions: result.results });
+    } catch (error) {
+      console.error("User missions could not be loaded", error);
+      return json({ error: "Missiyalarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  const missionClaimMatch = path.match(/^\/api\/me\/missions\/([0-9a-f-]{36})\/claim$/i);
+  if (missionClaimMatch && request.method === "POST") {
+    let user;
+    try {
+      user = await getActiveMiniAppUser(request, env, db);
+    } catch (error) {
+      return json({ error: error.message }, error.status || 401);
+    }
+    let mission;
+    try {
+      mission = await db.prepare(`
+        SELECT missions.reward_type, missions.reward_upcoins,
+               promo_codes.code AS reward_promo_code,
+               mission_progress.progress_count, mission_progress.completed_at,
+               mission_progress.claimed_at
+        FROM missions
+        JOIN mission_progress
+          ON mission_progress.mission_id=missions.id
+         AND mission_progress.telegram_id=?
+        LEFT JOIN promo_codes ON promo_codes.id=missions.reward_promo_code_id
+        WHERE missions.id=?
+      `).bind(user.id, missionClaimMatch[1]).first();
+    } catch (error) {
+      console.error("Mission claim details could not be loaded", error);
+      return json({ error: "Missiya mukofoti ma'lumotini olib bo'lmadi" }, 500);
+    }
+    if (!mission || !mission.completed_at) {
+      return json({ error: "Missiya hali bajarilmagan" }, 409);
+    }
+    if (mission.claimed_at) {
+      return json({ error: "Bu missiya mukofoti avval olingan" }, 409);
+    }
+    if (mission.reward_type === "spinner") {
+      let activeReward;
+      try {
+        activeReward = await db.prepare(
+          "SELECT 1 FROM spinner_rewards WHERE active=1 LIMIT 1",
+        ).first();
+      } catch (error) {
+        console.error("Spinner reward availability could not be checked", error);
+        return json({ error: "Spinner mukofotlari holatini tekshirib bo'lmadi" }, 500);
+      }
+      if (!activeReward) {
+        return json({ error: "Spinner mukofotlari hozircha sozlanmagan" }, 409);
+      }
+    }
+    if (mission.reward_type === "promo" && !mission.reward_promo_code) {
+      return json({ error: "Missiyaning promokod mukofoti mavjud emas" }, 409);
+    }
+
+    const now = new Date().toISOString();
+    const ticket = mission.reward_type === "spinner" ? crypto.randomUUID() : null;
+    const statements = [
+      db.prepare(`
+        UPDATE mission_progress
+        SET claimed_at=?,
+            reward_code=CASE
+              WHEN (SELECT reward_type FROM missions WHERE id=?)='promo'
+              THEN (SELECT promo_codes.code
+                    FROM missions
+                    JOIN promo_codes ON promo_codes.id=missions.reward_promo_code_id
+                    WHERE missions.id=?)
+              ELSE reward_code
+            END
+        WHERE mission_id=? AND telegram_id=?
+          AND completed_at IS NOT NULL AND claimed_at IS NULL
+          AND (
+            (SELECT reward_type FROM missions WHERE id=?)!='upcoins'
+            OR EXISTS (SELECT 1 FROM wallets WHERE telegram_id=?)
+          )
+          AND (
+            (SELECT reward_type FROM missions WHERE id=?)!='promo'
+            OR EXISTS (
+              SELECT 1 FROM missions
+              JOIN promo_codes ON promo_codes.id=missions.reward_promo_code_id
+              WHERE missions.id=? AND promo_codes.status='active'
+            )
+          )
+      `).bind(
+        now, missionClaimMatch[1], missionClaimMatch[1], missionClaimMatch[1], user.id,
+        missionClaimMatch[1], missionClaimMatch[1],
+      ),
+    ];
+    if (mission.reward_type === "upcoins") {
+      statements.push(
+        db.prepare(`
+          UPDATE wallets
+          SET balance=balance+(SELECT reward_upcoins FROM missions WHERE id=?),
+              updated_at=?
+          WHERE telegram_id=? AND changes()=1
+        `).bind(missionClaimMatch[1], now, user.id),
+        db.prepare(`
+          INSERT INTO transactions (telegram_id, amount, type, reference)
+          SELECT ?, reward_upcoins, 'mission_reward', ?
+          FROM missions WHERE id=? AND changes()=1
+        `).bind(user.id, `mission_reward:${missionClaimMatch[1]}:${user.id}`, missionClaimMatch[1]),
+      );
+    } else if (mission.reward_type === "spinner") {
+      const tokenHash = await hashSpinnerToken(ticket);
+      statements.push(db.prepare(`
+        INSERT INTO spinner_issues (id, token_hash, telegram_id, spins_remaining, source)
+        SELECT ?, ?, ?, 1, 'mission'
+        WHERE changes()=1
+      `).bind(crypto.randomUUID(), tokenHash, user.id));
+    }
+    try {
+      const results = await db.batch(statements);
+      if (results[0].meta.changes !== 1 ||
+          results.slice(1).some(result => result.meta.changes !== 1)) {
+        return json({ error: "Missiya mukofotini berib bo'lmadi, qayta urinib ko'ring" }, 409);
+      }
+      if (mission.reward_type === "upcoins") await notifyRealtimeUser(env, user.id);
+      return json({
+        ok: true,
+        reward_type: mission.reward_type,
+        reward_upcoins: mission.reward_type === "upcoins" ? mission.reward_upcoins : 0,
+        reward_promo_code: mission.reward_type === "promo" ? mission.reward_promo_code : null,
+        spinner_ticket: ticket,
+      });
+    } catch (error) {
+      console.error("Mission reward could not be claimed", error);
+      return json({ error: "Missiya mukofotini berib bo'lmadi" }, 500);
+    }
+  }
+
   if (path === "/api/me/events" && request.method === "GET") {
     let user;
     try {
@@ -8084,6 +8384,9 @@ async function handleRequest(request, env) {
     const rewardType = body?.reward_type;
     const upcoins = Number(body?.upcoins || 0);
     const promoMode = body?.promo_mode || "multi";
+    const promoCodeReference = typeof body?.promo_code_id === "string"
+      ? body.promo_code_id.trim()
+      : "";
     let weight;
     try {
       weight = normalizeSpinnerWeight(body?.weight);
@@ -8094,21 +8397,25 @@ async function handleRequest(request, env) {
         !["upcoins", "promo", "spin_again"].includes(rewardType) ||
         (rewardType === "upcoins" && (!Number.isSafeInteger(upcoins) || upcoins < 1)) ||
         (rewardType === "promo" &&
-          (typeof body?.promo_code_id !== "string" ||
-            !/^[0-9a-f-]{36}$/i.test(body.promo_code_id) ||
+          (!/^[0-9a-f-]{36}$/i.test(promoCodeReference) &&
+            !/^[a-z0-9_-]{3,32}$/i.test(promoCodeReference) ||
             !["multi", "single"].includes(promoMode)))) {
       return json({ error: "Spinner mukofot ma'lumotlari noto'g'ri" }, 400);
     }
     try {
+      let promoCodeId = null;
       if (rewardType === "promo") {
-        const promo = await db.prepare(
-          "SELECT 1 FROM promo_codes WHERE id=? AND status='active'",
-        ).bind(body.promo_code_id).first();
+        const promo = await db.prepare(`
+          SELECT id FROM promo_codes
+          WHERE status='active' AND (id=? OR code=? COLLATE NOCASE)
+          LIMIT 1
+        `).bind(promoCodeReference, promoCodeReference).first();
         if (!promo) return json({ error: "Faol promokod topilmadi" }, 404);
+        promoCodeId = promo.id;
         if (promoMode === "single") {
           const claim = await db.prepare(
             "SELECT 1 FROM spinner_promo_claims WHERE promo_code_id=?",
-          ).bind(body.promo_code_id).first();
+          ).bind(promoCodeId).first();
           if (claim) {
             return json({ error: "Bu promokod avval bitta foydalanuvchiga berilgan" }, 409);
           }
@@ -8121,7 +8428,7 @@ async function handleRequest(request, env) {
         VALUES (?, ?, ?, ?, ?, ?, 1, ?)
       `).bind(
         id, label, rewardType, rewardType === "upcoins" ? upcoins : 0,
-        rewardType === "promo" ? body.promo_code_id : null, weight,
+        promoCodeId, weight,
         rewardType === "promo" ? promoMode : "multi",
       ).run();
       return json({ id }, 201);
@@ -8214,7 +8521,7 @@ async function handleRequest(request, env) {
         reply_markup: {
           inline_keyboard: [[{
             text: "Spinnerni aylantirish",
-            web_app: { url: `${new URL(request.url).origin}/miniapp/?spinner_ticket=${encodeURIComponent(token)}#spinner` },
+            web_app: { url: `${new URL(request.url).origin}/miniapp/?spinner_ticket=${encodeURIComponent(token)}&v=20261230-missions#spinner` },
           }]],
         },
       });
@@ -8223,6 +8530,121 @@ async function handleRequest(request, env) {
       console.error("Spinner could not be issued", error);
       return json({ error: "Spinner bera yoki Telegramga yubora bo'lmadi" }, 500);
     }
+  }
+
+  if (path === "/api/admin/me/missions" && request.method === "GET") {
+    const authorization = await requireMiniAppPermission(request, env, db, "missions.manage");
+    if (authorization.response) return authorization.response;
+    try {
+      const [missions, promocodes] = await Promise.all([
+        db.prepare(`
+          SELECT missions.*, promo_codes.code AS reward_promo_code
+          FROM missions
+          LEFT JOIN promo_codes ON promo_codes.id=missions.reward_promo_code_id
+          ORDER BY missions.created_at DESC
+        `).all(),
+        db.prepare(`
+          SELECT id, code FROM promo_codes
+          WHERE status='active'
+          ORDER BY code
+        `).all(),
+      ]);
+      return json({ missions: missions.results, promocodes: promocodes.results });
+    } catch (error) {
+      console.error("Admin missions could not be loaded", error);
+      return json({ error: "Missiyalarni olib bo'lmadi" }, 500);
+    }
+  }
+
+  if (path === "/api/admin/me/missions" && request.method === "POST") {
+    const authorization = await requireMiniAppPermission(request, env, db, "missions.manage");
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parseMissionInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    if (input.rewardType === "promo") {
+      const promo = await db.prepare(
+        "SELECT 1 FROM promo_codes WHERE id=? AND status='active'",
+      ).bind(input.rewardPromoCodeId).first();
+      if (!promo) return json({ error: "Faol missiya promokodi topilmadi" }, 404);
+    }
+    const id = crypto.randomUUID();
+    try {
+      await db.prepare(`
+        INSERT INTO missions
+          (id, title, description, event_type, target_count, reward_type,
+           reward_upcoins, reward_promo_code_id, status, starts_at, ends_at, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        id, input.title, input.description, input.eventType, input.targetCount,
+        input.rewardType, input.rewardUpcoins, input.rewardPromoCodeId, input.status,
+        input.startsAt, input.endsAt, authorization.access.user.id,
+      ).run();
+      return json({ id }, 201);
+    } catch (error) {
+      console.error("Admin mission could not be created", error);
+      return json({ error: "Missiyani yaratib bo'lmadi" }, 500);
+    }
+  }
+
+  const adminMissionMatch = path.match(/^\/api\/admin\/me\/missions\/([0-9a-f-]{36})$/i);
+  if (adminMissionMatch && request.method === "PUT") {
+    const authorization = await requireMiniAppPermission(request, env, db, "missions.manage");
+    if (authorization.response) return authorization.response;
+    let input;
+    try {
+      input = parseMissionInput(await request.json());
+    } catch (error) {
+      return json({ error: error.message }, error.status || 400);
+    }
+    if (input.rewardType === "promo") {
+      const promo = await db.prepare(
+        "SELECT 1 FROM promo_codes WHERE id=? AND status='active'",
+      ).bind(input.rewardPromoCodeId).first();
+      if (!promo) return json({ error: "Faol missiya promokodi topilmadi" }, 404);
+    }
+    try {
+      const now = new Date().toISOString();
+      const result = await db.prepare(`
+        UPDATE missions
+        SET title=?, description=?, event_type=?, target_count=?, reward_type=?,
+            reward_upcoins=?, reward_promo_code_id=?, status=?, starts_at=?, ends_at=?,
+            updated_at=?
+        WHERE id=?
+      `).bind(
+        input.title, input.description, input.eventType, input.targetCount,
+        input.rewardType, input.rewardUpcoins, input.rewardPromoCodeId,
+        input.status, input.startsAt, input.endsAt, now, adminMissionMatch[1],
+      ).run();
+      if (result.meta.changes !== 1) return json({ error: "Missiya topilmadi" }, 404);
+      await db.prepare(`
+        UPDATE mission_progress
+        SET progress_count=MIN(progress_count, ?),
+            completed_at=CASE
+              WHEN progress_count >= ? THEN COALESCE(completed_at, ?)
+              ELSE completed_at
+            END
+        WHERE mission_id=?
+      `).bind(input.targetCount, input.targetCount, now, adminMissionMatch[1]).run();
+      return json({ ok: true });
+    } catch (error) {
+      console.error("Admin mission could not be updated", error);
+      return json({ error: "Missiyani yangilab bo'lmadi" }, 500);
+    }
+  }
+
+  if (adminMissionMatch && request.method === "DELETE") {
+    const authorization = await requireMiniAppPermission(request, env, db, "missions.manage");
+    if (authorization.response) return authorization.response;
+    const result = await db.prepare(`
+      UPDATE missions SET status='paused', updated_at=?
+      WHERE id=?
+    `).bind(new Date().toISOString(), adminMissionMatch[1]).run();
+    if (result.meta.changes !== 1) return json({ error: "Missiya topilmadi" }, 404);
+    return json({ ok: true });
   }
 
   if (path === "/api/admin/me/games" && request.method === "GET") {
@@ -9472,6 +9894,12 @@ async function handleRequest(request, env) {
           return json({ error: "To'lov qayta ishlangan yoki Premium a'zoligini faollashtirib bo'lmadi" }, 409);
         }
       } else {
+        const missionStatements = await buildMissionEventStatements(
+          db,
+          "upcoin_purchases",
+          `stars_purchase:${body.charge_id}`,
+          [payment.telegram_id],
+        );
         const results = await db.batch([
           claimPayment,
           db.prepare(
@@ -9481,8 +9909,9 @@ async function handleRequest(request, env) {
             INSERT INTO transactions (telegram_id, amount, type, reference)
             SELECT ?, ?, 'stars_purchase', ? WHERE changes()=1
           `).bind(payment.telegram_id, payment.upcoins, body.charge_id),
+          ...missionStatements,
         ]);
-        if (results.some(result => result.meta.changes !== 1)) {
+        if (results.slice(0, 3).some(result => result.meta.changes !== 1)) {
           return json({ error: "To'lov qayta ishlangan yoki UPcoin balansga qo'shilmadi" }, 409);
         }
       }
@@ -9626,7 +10055,7 @@ export default {
               inline_keyboard: [[{
                 text: "Spinnerni aylantirish",
                 web_app: {
-                  url: `https://follow-buyurtma.updateinc.workers.dev/miniapp/?spinner_ticket=${encodeURIComponent(token)}#spinner`,
+                  url: `https://follow-buyurtma.updateinc.workers.dev/miniapp/?spinner_ticket=${encodeURIComponent(token)}&v=20261230-missions#spinner`,
                 },
               }]],
             },
