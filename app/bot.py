@@ -236,9 +236,9 @@ TEXTS = {
 
 MENU_LABELS = {
     "new_order": {
-        "uz": "OPEN",
-        "rus": "OPEN",
-        "eng": "OPEN",
+        "uz": "🛒 Yangi buyurtma",
+        "rus": "🛒 Новый заказ",
+        "eng": "🛒 New order",
     },
     "buy_coin": {
         "uz": "💎 UPcoin sotib olish",
